@@ -15,7 +15,7 @@ async-trait = "0.1"
 ipnet = { version = "2", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-thiserror = "1"
+thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 traffic-masq-netlink = { path = "../netlink" }
 traffic-masq-protocol = { path = "../protocol" }
