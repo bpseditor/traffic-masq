@@ -2710,7 +2710,11 @@ async fn ap_profile_completion_returns_to_actions_and_requires_a_new_review() {
         assert_eq!(app.screen, Screen::PendingChange);
         crate::tui::interfaces::handle_pending_key(
             &mut app,
-            if commit { KeyCode::Enter } else { KeyCode::Esc },
+            if commit {
+                KeyCode::Enter
+            } else {
+                KeyCode::Char('r')
+            },
             &mock.client,
         )
         .await;

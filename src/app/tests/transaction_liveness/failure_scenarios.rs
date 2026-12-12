@@ -451,6 +451,11 @@ async fn ap_cleanup_conflict_does_not_block_independent_apply_and_commit() {
     let root = fixture.desired.state_dir().to_path_buf();
     let parent = "absent-wifi0";
     let ap = crate::wifi::concurrent::ap_name(parent);
+    fixture
+        .overrides
+        .set_interface(parent.into(), station(), false)
+        .await
+        .unwrap();
     assert!(!std::path::Path::new("/sys/class/net").join(&ap).exists());
     let path = root.join("wifi-concurrent").join(format!("{ap}.json"));
     crate::atomic_file::ensure_private_dir(path.parent().unwrap(), 0o700).unwrap();
@@ -486,6 +491,15 @@ async fn ap_cleanup_conflict_does_not_block_independent_apply_and_commit() {
             let failures = result.as_ref().expect("AP cleanup is a scoped failure");
             assert!(failures.contains_key(parent) && failures.contains_key(&ap));
             assert!(!failures.contains_key("eth0"));
+            assert_eq!(
+                dhcp.disable_calls
+                    .lock()
+                    .await
+                    .drain(..)
+                    .filter(|name| name == &ap)
+                    .count(),
+                1
+            );
             desired.report_result(version, result);
         }
     }));

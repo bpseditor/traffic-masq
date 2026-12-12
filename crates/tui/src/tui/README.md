@@ -111,7 +111,7 @@ Because misconfiguring an IP address or firewall rule can sever SSH access, inte
    - The TUI transitions to a Pending screen displaying a live countdown timer:
      $$\text{Remaining} = \text{expires\_at\_unix} - \text{current\_unix\_time}()$$
    - Pressing **Enter** sends a commit request, making the change permanent.
-   - Pressing **Esc** returns from Pending while the daemon confirmation timer continues. Select **Roll back now** and press Enter to request rollback; completion must be verified.
+   - Pressing **Esc** returns from Pending while the daemon confirmation timer continues. Select **Roll back now** and press Enter, or click the action, to request rollback. On the interface Pending screen, **r** requests rollback even below 80×24. Confirm the outcome before making another change.
    - If the connection drops or the operator does not respond, expiry schedules daemon rollback. Admitted operations, retry cycles and commit uncertainty can delay or fence recovery; inspect pending state. See the [timing contract](../../../../docs/architecture.md#commit-uncertainty-and-confirmation-timing).
    - Interface recovery keeps visible **Retry rollback** and **Back (transaction stays pending)** buttons. Retry is selected initially; Tab/arrows move between available actions and Enter activates the selection. r retries rollback; Esc/b returns without clearing recovery. Commit-indeterminate state offers only Back. Failed requests retain the token and show the returned error.
    - If rollback itself fails, the router pending screen switches to recovery mode: commit is removed, the `TM-REC-207` notice and individual failures are shown, **Enter** retries rollback, and **Esc** returns to the Route screen without discarding recovery state.

@@ -951,7 +951,7 @@ async fn mouse_scrolls_message_when_open_and_ignores_navigation() {
 }
 
 #[tokio::test]
-async fn small_terminal_escape_sends_rollback_request() {
+async fn small_terminal_explicit_rollback_sends_rollback_request() {
     use tokio::io::AsyncWriteExt;
     let directory = tempfile::tempdir().unwrap();
     let socket = directory.path().join("api.sock");
@@ -989,9 +989,16 @@ async fn small_terminal_escape_sends_rollback_request() {
         .iter()
         .map(|c| c.symbol())
         .collect();
-    assert!(text.contains("Esc: rollback"));
+    assert!(text.contains("Esc: back"));
+    assert!(text.contains("r: rollback"));
     assert!(text.contains("Rollback in"));
-    handle_key(&mut app, KeyCode::Esc, &ApiClient::new(socket), false).await;
+    let client = ApiClient::new(socket);
+    handle_key(&mut app, KeyCode::Esc, &client, false).await;
+    assert_ne!(app.screen, Screen::PendingChange);
+    assert!(app.confirmation.pending.is_some());
+    assert!(!server.is_finished());
+    app.screen = Screen::PendingChange;
+    handle_key(&mut app, KeyCode::Char('r'), &client, false).await;
     let request = tokio::time::timeout(Duration::from_secs(5), server)
         .await
         .unwrap()
@@ -1062,7 +1069,7 @@ async fn small_terminal_enter_sends_commit_request() {
         .iter()
         .map(|c| c.symbol())
         .collect();
-    assert!(text.contains("Esc: rollback"));
+    assert!(text.contains("Esc: back"));
     assert!(text.contains("Rollback in"));
     handle_key(&mut app, KeyCode::Enter, &ApiClient::new(socket), false).await;
     let request = tokio::time::timeout(Duration::from_secs(5), server)
@@ -1283,8 +1290,8 @@ async fn missing_inventory_mouse_and_keyboard_selection_is_independent_of_live_s
 }
 
 #[tokio::test]
-async fn tab_then_enter_sends_rollback_for_both_pending_screens() {
-    for router in [false, true] {
+async fn keyboard_and_mouse_can_roll_back_either_pending_screen() {
+    for (router, click) in [(false, false), (false, true), (true, false), (true, true)] {
         let mock = test_api::mock(vec![Response::Error {
             message: "test rejection; retain pending state".into(),
         }])
@@ -1312,11 +1319,31 @@ async fn tab_then_enter_sends_rollback_for_both_pending_screens() {
                 recovery_progress: None,
             });
         }
-        app.ui.input_enabled = true;
-        handle_key(&mut app, KeyCode::Tab, &mock.client, false).await;
-        assert_eq!(app.confirmation.pending_focus, 1);
-        assert!(mock.calls.lock().unwrap().is_empty());
-        handle_key(&mut app, KeyCode::Enter, &mock.client, false).await;
+        if click {
+            let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+            terminal
+                .draw(|frame| render(frame, &mut app, false))
+                .unwrap();
+            let (rect, _) = *app.ui.buttons.iter().find(|(_, slot)| *slot == 1).unwrap();
+            handle_mouse(
+                &mut app,
+                MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    column: rect.x,
+                    row: rect.y,
+                    modifiers: KeyModifiers::NONE,
+                },
+                &mock.client,
+                false,
+            )
+            .await;
+        } else {
+            app.ui.input_enabled = true;
+            handle_key(&mut app, KeyCode::Tab, &mock.client, false).await;
+            assert_eq!(app.confirmation.pending_focus, 1);
+            assert!(mock.calls.lock().unwrap().is_empty());
+            handle_key(&mut app, KeyCode::Enter, &mock.client, false).await;
+        }
         let calls = mock.calls.lock().unwrap();
         assert_eq!(calls.len(), 1);
         assert_eq!(

@@ -1282,17 +1282,18 @@ async fn handle_mouse(app: &mut TuiApp, mouse: MouseEvent, client: &ApiClient, d
                 .find(|(rect, _)| layout::point_in_rect(point, *rect))
             {
                 focus_action_slot(app, slot);
-                let key = if matches!(
-                    app.screen,
-                    Screen::Preview
-                        | Screen::PendingChange
-                        | Screen::RouterPlan
-                        | Screen::RouterPending
-                ) && slot == 1
-                {
-                    KeyCode::Esc
-                } else {
-                    KeyCode::Enter
+                let key = match (app.screen, slot) {
+                    (Screen::Preview | Screen::RouterPlan, 1) => KeyCode::Esc,
+                    (Screen::RouterPending, 1)
+                        if app
+                            .router_ui
+                            .router_pending
+                            .as_ref()
+                            .is_some_and(|view| view.recovery_required()) =>
+                    {
+                        KeyCode::Esc
+                    }
+                    _ => KeyCode::Enter,
                 };
                 handle_key(app, key, client, direct).await;
                 return;
@@ -1599,9 +1600,14 @@ fn render(frame: &mut ratatui::Frame<'_>, app: &mut TuiApp, direct: bool) {
             return;
         }
         if let Some(deadline) = pending_deadline(app) {
+            let rollback_hint = if app.screen == Screen::PendingChange {
+                "\nr: rollback"
+            } else {
+                ""
+            };
             frame.render_widget(
                 Paragraph::new(format!(
-                    "Rollback in {}s\nEnter: commit\nEsc: back\nQ: exit (timer continues)",
+                    "Rollback in {}s\nEnter: commit{rollback_hint}\nEsc: back\nQ: exit (timer continues)",
                     deadline.saturating_sub(current_unix_time())
                 ))
                 .wrap(ratatui::widgets::Wrap { trim: false })
@@ -1769,8 +1775,10 @@ fn focus_action_slot(app: &mut TuiApp, slot: usize) {
 
 async fn handle_key(app: &mut TuiApp, key: KeyCode, client: &ApiClient, direct: bool) {
     if !app.ui.input_enabled {
-        if (app.confirmation.pending.is_some() || app.router_ui.router_pending.is_some())
-            && matches!(key, KeyCode::Enter | KeyCode::Esc)
+        if !direct
+            && (app.confirmation.pending.is_some() || app.router_ui.router_pending.is_some())
+            && (matches!(key, KeyCode::Enter | KeyCode::Esc)
+                || (app.screen == Screen::PendingChange && key == KeyCode::Char('r')))
         {
             app.confirmation.pending_focus = 0;
             match app.screen {

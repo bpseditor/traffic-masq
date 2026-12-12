@@ -363,7 +363,8 @@ mod tests {
             "dhcp-policy"
         );
         assert_eq!(app.confirmation.pending_return_screen, Screen::DhcpClient);
-        super::super::interfaces::handle_pending_key(&mut app, KeyCode::Esc, &mock.client).await;
+        super::super::interfaces::handle_pending_key(&mut app, KeyCode::Char('r'), &mock.client)
+            .await;
         assert_eq!(app.screen, Screen::DhcpClient);
         assert!(app.confirmation.pending.is_none());
         assert_eq!(
