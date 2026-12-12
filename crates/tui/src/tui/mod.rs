@@ -1796,6 +1796,35 @@ async fn handle_key(app: &mut TuiApp, key: KeyCode, client: &ApiClient, direct: 
         }
         return;
     }
+    // Vim vertical movement belongs to lists, never to text-entry screens.
+    let vertical_navigation = app.message_open
+        || confirmation::current(app).is_some()
+        || match app.screen {
+            Screen::Dashboard
+            | Screen::InterfaceList
+            | Screen::DhcpInterfaceList
+            | Screen::DhcpClient
+            | Screen::Router
+            | Screen::Wifi
+            | Screen::Preview
+            | Screen::RouterPlan
+            | Screen::PendingChange
+            | Screen::RouterPending
+            | Screen::PendingTransactions => true,
+            Screen::Vpn => app.vpn.focus == vpn::VpnFocus::List,
+            Screen::Log => app.log_view.logs_focus == logs::LogFocus::Scroll,
+            Screen::Settings => app
+                .settings_ui
+                .settings
+                .as_ref()
+                .is_some_and(|editor| !editor.is_editing()),
+            _ => false,
+        };
+    let key = match key {
+        KeyCode::Char('j') if vertical_navigation => KeyCode::Down,
+        KeyCode::Char('k') if vertical_navigation => KeyCode::Up,
+        _ => key,
+    };
     if app.help_open {
         if key == KeyCode::Esc {
             app.help_open = false;

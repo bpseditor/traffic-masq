@@ -390,7 +390,10 @@ configured idle/absolute limits can require a password sooner.
 ### Navigation
 
 The TUI keeps operation messages visible; press Ctrl+G to read a full message and
-use Up/Down to scroll it. Tab/Shift+Tab moves focus forward/backward;
+use Up/Down to scroll it. On main lists, plan reviews, pending screens and
+confirmation dialogs, j/k also move down/up. In Settings these shortcuts work
+outside text editing; in VPN and Log they work with list/scroll focus.
+Tab/Shift+Tab moves focus forward/backward;
 Ctrl+P/Ctrl+N selects the previous/next main tab. Ctrl+C exits after any in-flight
 action completes. Finish a form or leave it with Esc before changing
 tabs. Long Wi-Fi lists scroll with the selection; deleting a profile requires

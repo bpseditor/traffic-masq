@@ -669,6 +669,17 @@ async fn settings_tab_switching_and_editing_arrow_isolation() {
     };
     let client = ApiClient::new("/nonexistent.sock");
 
+    handle_key(&mut app, KeyCode::Char('j'), &client, false).await;
+    assert_eq!(
+        app.settings_ui.settings.as_ref().unwrap().field,
+        settings::SettingsField::RememberSession
+    );
+    handle_key(&mut app, KeyCode::Char('k'), &client, false).await;
+    assert_eq!(
+        app.settings_ui.settings.as_ref().unwrap().field,
+        settings::SettingsField::RollbackTimeout
+    );
+
     // When not editing, Right navigates to Log section
     handle_key(&mut app, KeyCode::Right, &client, false).await;
     assert_eq!(app.screen, Screen::Log);
@@ -1507,4 +1518,38 @@ fn applying_cancel_accepts_escape_and_only_the_visible_status_mouse_target() {
             ));
         }
     }
+}
+
+#[tokio::test]
+async fn vim_vertical_keys_move_router_actions_without_switching_sections() {
+    let mut app = TuiApp {
+        screen: Screen::Router,
+        ..Default::default()
+    };
+    let client = ApiClient::new("/nonexistent.sock");
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+    terminal
+        .draw(|frame| render(frame, &mut app, false))
+        .unwrap();
+    handle_key(&mut app, KeyCode::Tab, &client, false).await;
+    assert_eq!(app.router.action, router::RouterAction::AddRoute);
+    for (key, expected) in [
+        ('j', router::RouterAction::EditRoute),
+        ('k', router::RouterAction::AddRoute),
+    ] {
+        handle_key_event(
+            &mut app,
+            KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE),
+            &client,
+            false,
+        )
+        .await;
+        assert_eq!(app.screen, Screen::Router);
+        assert_eq!(app.router.action, expected);
+    }
+    app.message_open = true;
+    handle_key(&mut app, KeyCode::Char('j'), &client, false).await;
+    assert_eq!(app.message_scroll, 1);
+    handle_key(&mut app, KeyCode::Char('k'), &client, false).await;
+    assert_eq!(app.message_scroll, 0);
 }
