@@ -235,6 +235,11 @@ impl WifiProfileAction {
 }
 ```
 
+On the main lists, plan reviews, pending screens, confirmation dialogs and operation
+messages, `j` moves down and `k` moves up, just like the arrow keys. Text-entry
+screens retain literal letters; Settings enables these shortcuts outside editing,
+and VPN/Log enable them with list/scroll focus.
+
 ### Rule 2: Isolate Left / Right Arrow Navigation While Editing
 When an input field is being edited, `KeyCode::Left` and `KeyCode::Right` must move the text cursor within the field and **must not** switch top-level tabs.
 - Always check `is_editing()` or whether a text field is active before dispatching section changes.
