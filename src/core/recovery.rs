@@ -395,7 +395,6 @@ impl RecoveryState {
     pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
         self.inner.events.subscribe()
     }
-
 }
 
 fn receipt(path: &Path) -> PathBuf {

@@ -597,7 +597,10 @@ pub(super) async fn reconcile_network_runtime_once<
             match desired.effective().await {
                 Ok(effective) => {
                     for name in effective.network.interfaces.keys() {
-                        if !running.contains(name) && completed.get(name) != Some(&version) {
+                        if !cleanup_failed.contains(name)
+                            && !running.contains(name)
+                            && completed.get(name) != Some(&version)
+                        {
                             running.insert(name.clone());
                             jobs.push(run(name.clone(), version, observed_interfaces.clone()));
                         }

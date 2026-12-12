@@ -423,6 +423,7 @@ mod tests {
         let interface = Request::ApplyInterfaceEdit {
             interface: "wan0".into(),
             edit: crate::InterfaceEditRequest {
+                dhcp_client_enabled: None,
                 wifi_concurrent: false,
                 randomize_mac: false,
                 mac_address: None,
@@ -513,6 +514,7 @@ mod pending_change_tests {
             Request::ApplyInterfaceEdit {
                 interface: "lan0".into(),
                 edit: crate::InterfaceEditRequest {
+                    dhcp_client_enabled: None,
                     wifi_concurrent: false,
                     randomize_mac: false,
                     mac_address: None,
