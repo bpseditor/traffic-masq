@@ -2,7 +2,8 @@ use super::*;
 use crate::packet::{
     finish_options, push_option, DhcpMessageType, BOOTREPLY, DHCP_FIXED_HEADER_LEN,
     DHCP_MAGIC_COOKIE, ETHERNET_HLEN, ETHERNET_HTYPE, OPTION_LEASE_TIME, OPTION_MESSAGE_TYPE,
-    OPTION_REBINDING_TIME, OPTION_RENEWAL_TIME, OPTION_SERVER_IDENTIFIER, OPTION_SUBNET_MASK,
+    OPTION_PARAMETER_REQUEST_LIST, OPTION_REBINDING_TIME, OPTION_RENEWAL_TIME,
+    OPTION_SERVER_IDENTIFIER, OPTION_SUBNET_MASK,
 };
 
 const MAC: [u8; 6] = [2, 0, 0, 0, 0, 1];
@@ -52,6 +53,66 @@ fn sent(actions: &[Action]) -> (&[u8], SendKind) {
         Action::Send { packet, kind } => (packet, *kind),
         action => panic!("unexpected action: {action:?}"),
     }
+}
+
+#[test]
+fn acquisition_requests_network_options_and_rediscovers_after_unusable_acks() {
+    let mut sm = DhcpClientStateMachine::new(MAC);
+    let discover = sm.link_ready(Duration::ZERO, XID, None, 0);
+    let request = sm.receive(
+        Duration::ZERO,
+        &reply(XID, DhcpMessageType::Offer, ADDRESS, None),
+        0,
+    );
+    for actions in [&discover, &request] {
+        let packet = DhcpPacket::parse(sent(actions).0).unwrap();
+        assert!(packet.options.iter().any(|option| {
+            option.code == OPTION_PARAMETER_REQUEST_LIST
+                && option.value
+                    == [
+                        OPTION_SUBNET_MASK,
+                        OPTION_ROUTERS,
+                        OPTION_DNS_SERVERS,
+                        OPTION_RENEWAL_TIME,
+                        OPTION_REBINDING_TIME,
+                    ]
+        }));
+    }
+
+    let mut incomplete = reply(XID, DhcpMessageType::Ack, ADDRESS, None);
+    incomplete.pop();
+    push_option(&mut incomplete, OPTION_LEASE_TIME, &80_u32.to_be_bytes()).unwrap();
+    finish_options(&mut incomplete);
+    for attempt in [0, 4, 12, 28] {
+        let now = Duration::from_secs(attempt);
+        assert!(matches!(
+            sm.receive(now, &incomplete, 0).as_slice(),
+            [Action::ReplyIgnored(IgnoreReason::Invalid(reason))] if reason.contains("missing subnet mask")
+        ));
+        let actions = sm.timeout(sm.deadline().unwrap(), XID + 1, 0);
+        let packet = DhcpPacket::parse(sent(&actions).0).unwrap();
+        if attempt < 28 {
+            assert_eq!(packet.message_type(), Some(DhcpMessageType::Request));
+            assert_eq!(packet.xid, XID);
+        } else {
+            assert_eq!(packet.message_type(), Some(DhcpMessageType::Discover));
+            assert_eq!(packet.xid, XID + 1);
+        }
+    }
+    let now = Duration::from_secs(60);
+    sm.receive(
+        now,
+        &reply(XID + 1, DhcpMessageType::Offer, ADDRESS, None),
+        0,
+    );
+    assert!(matches!(
+        sm.receive(
+            now,
+            &reply(XID + 1, DhcpMessageType::Ack, ADDRESS, Some(80)),
+            0
+        )[0],
+        Action::LeaseAcquired(_)
+    ));
 }
 
 #[test]
@@ -248,30 +309,32 @@ fn init_reboot_succeeds_or_nak_falls_back_after_backoff() {
 }
 
 #[test]
-fn an_unanswered_init_reboot_expires_the_remembered_lease() {
-    let mut seed = DhcpClientStateMachine::new(MAC);
-    let lease = acquire(&mut seed, Duration::ZERO, 80);
+fn unanswered_init_reboot_discards_the_lease_at_expiry_or_retry_limit() {
+    for (lease_seconds, fallback_at) in [(20, 20), (3_600, 60)] {
+        let mut seed = DhcpClientStateMachine::new(MAC);
+        let lease = acquire(&mut seed, Duration::ZERO, lease_seconds);
+        let mut sm = DhcpClientStateMachine::new(MAC);
+        let start = sm.link_ready(Duration::ZERO, XID, Some(lease.clone()), 0);
+        assert_eq!(start[1], Action::WakeAt(Duration::from_secs(4)));
 
-    let mut sm = DhcpClientStateMachine::new(MAC);
-    let start = sm.link_ready(Duration::ZERO, XID, Some(lease.clone()), 0);
-
-    assert_eq!(start[1], Action::WakeAt(Duration::from_secs(4)));
-    let mut now = Duration::from_secs(4);
-    while now < lease.expires_at {
-        let actions = sm.timeout(now, 555, 0);
-        let Action::WakeAt(next) = actions[actions.len() - 1] else {
-            panic!("every retry schedules the next wake")
-        };
-        assert!(next <= lease.expires_at);
-        now = next;
+        let fallback_at = Duration::from_secs(fallback_at);
+        while sm.deadline().unwrap() < fallback_at {
+            let retry = sm.timeout(sm.deadline().unwrap(), 555, 0);
+            assert_eq!(DhcpPacket::parse(sent(&retry).0).unwrap().xid, XID);
+            assert!(matches!(sm.state(), DhcpClientState::Rebooting { .. }));
+        }
+        assert_eq!(sm.deadline(), Some(fallback_at));
+        let actions = sm.timeout(fallback_at, 777, 0);
+        assert_eq!(actions[0], Action::CleanupNeeded(lease));
+        assert_eq!(actions[1], Action::LeaseLost);
+        let (packet, kind) = sent(&actions[2..]);
+        assert_eq!(kind, SendKind::Broadcast);
+        assert_eq!(
+            DhcpPacket::parse(packet).unwrap().message_type(),
+            Some(DhcpMessageType::Discover)
+        );
+        assert_eq!(sm.xid(), Some(777));
     }
-
-    let expired = sm.timeout(lease.expires_at, 777, 0);
-    assert!(matches!(expired[0], Action::CleanupNeeded(_)));
-    assert!(matches!(expired[1], Action::LeaseLost));
-    assert_eq!(sent(&expired[2..]).1, SendKind::Broadcast);
-    assert_eq!(sm.xid(), Some(777));
-    assert!(matches!(sm.state(), DhcpClientState::Selecting));
 }
 
 #[test]

@@ -955,9 +955,10 @@ The dashboard's **Interfaces stat** panel shows link activity and
 Press **2** for aggregate statistics, then **Down/Up** to browse individual
 interfaces; **Home** returns to the aggregate view. The **DHCP Client** section
 shows configured uplink DHCP clients; DHCP status is not part of the Dashboard.
-Before configuring a DHCP client, use **Interfaces** to apply and commit a
-managed `input` interface without a static IPv4 address. Apply and commit the
-DHCP client configuration separately.
+To enable DHCP on an uplink, use **Interfaces** to select a managed `input`
+interface with no static IPv4 address and check **Enable DHCP client**. Apply
+and confirm the change together. Use **DHCP Client** to edit the uplink's DHCP
+policy in a follow-up change.
 The overview reports whether the VPN subsystem is enabled; this switch alone does not prove a tunnel is connected.
 
 The **VPN** tab lists saved profiles and their connection state. Select a profile
@@ -1186,6 +1187,9 @@ is not proof that sysfs was readable. These observations are sampled after the
 failure and are not an atomic snapshot of the machine.
 
 DHCP reply rejection includes the ACK/NAK validation causes and transaction IDs.
+An ACK without a subnet mask cannot establish an IPv4 lease. If the server
+keeps omitting the mask after the client requests it, check the DHCP server's
+scope or compare its replies for another client on the same network.
 DEBUG packet metadata includes message type and server address, never raw packet
 contents. The first three rejections are warnings; continuing failures are
 summarized at most every 30 seconds and successful acquisition reports the total.

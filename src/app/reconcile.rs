@@ -203,7 +203,7 @@ impl WifiRuntimeReconciler for WifiClientSupervisor {
     async fn association_ready(&self, interface: &str) -> Option<bool> {
         self.status(interface)
             .await
-            .map(|status| status.wpa_state.is_connected())
+            .and_then(|status| status.wpa_state.association_ready())
     }
     async fn ensure_alive_for_config(&self, config: &AppConfig) -> Result<bool> {
         Ok(WifiClientSupervisor::ensure_alive_for_config(self, config).await?)
@@ -226,7 +226,7 @@ impl WifiRuntimeReconciler for WifiClientSupervisor {
         self.status(interface)
             .await
             .filter(|status| status.spec == expected)
-            .map(|status| status.wpa_state.is_connected())
+            .and_then(|status| status.wpa_state.association_ready())
     }
 }
 
@@ -407,10 +407,14 @@ async fn reconcile_dhcp_client<L: DhcpClientRuntimeReconciler + ?Sized>(
     client: &L,
     interface: &str,
     config: &InterfaceConfig,
-    link_ready: bool,
+    link_ready: Option<bool>,
 ) -> Result<()> {
     match DhcpClientSpec::from_interface_config(interface, config)? {
-        Some(spec) => client.reconcile(spec, link_ready).await?,
+        Some(spec) => {
+            // Retry convergence without changing DHCP when association is unknown.
+            let link_ready = link_ready.context("Wi-Fi association status is unavailable")?;
+            client.reconcile(spec, link_ready).await?;
+        }
         None => {
             client.disable(interface).await?;
         }
@@ -944,9 +948,9 @@ async fn reconcile_interface_runtime_once(
             // DHCP policy can outlive our station profile. Preserve it while
             // disconnected, and permit acquisition on an externally associated radio.
             let mut link_ready = if observed_interface.is_wireless && config.wifi_client.is_none() {
-                network.link_carrier(name).await?.unwrap_or(false)
+                Some(network.link_carrier(name).await?.unwrap_or(false))
             } else {
-                true
+                Some(true)
             };
             if config.wifi_client.is_some() {
                 crate::core::mutation::cancellable_wait(crate::logging::operation::stage(
@@ -958,12 +962,10 @@ async fn reconcile_interface_runtime_once(
                         loop {
                             ensure_current()?;
                             link_ready = match wifi_client {
-                                Some(client) => {
-                                    client.association_ready(name).await.unwrap_or(false)
-                                }
-                                None => false,
+                                Some(client) => client.association_ready(name).await,
+                                None => None,
                             };
-                            if link_ready || !strict {
+                            if link_ready == Some(true) || !strict {
                                 break;
                             }
                             anyhow::ensure!(
@@ -979,7 +981,14 @@ async fn reconcile_interface_runtime_once(
             }
             ensure_current()?;
             if let Some(client) = dhcp_client {
-                reconcile_dhcp_client(client, name, config, link_ready).await?;
+                // Restoration has already stopped DHCP. Restore its waiting
+                // configuration even if the restarted supplicant is unreachable.
+                let ready_for_dhcp = if restoring {
+                    Some(link_ready.unwrap_or(false))
+                } else {
+                    link_ready
+                };
+                reconcile_dhcp_client(client, name, config, ready_for_dhcp).await?;
             } else {
                 anyhow::ensure!(
                     DhcpClientSpec::from_interface_config(name, config)?.is_none(),
@@ -1072,7 +1081,7 @@ async fn reconcile_interface_runtime_once(
             )
             .await?;
             if strict
-                && link_ready
+                && link_ready == Some(true)
                 && DhcpClientSpec::from_interface_config(name, config)?.is_some()
             {
                 if let Some(client) = dhcp_client {
@@ -1547,8 +1556,7 @@ pub(super) fn spawn_process_liveness_checks(
                     }
                     if let Ok((interface, pid)) = event {
                         let _network_mutation = network_mutations.execute().await;
-                    if desired.recovery().check_commit(&state_dir).is_err()
-                        || desired.recovery().check_scope(&state_dir, Some(&interface)).is_err() { continue; }
+                        if desired.recovery().check_scope(&state_dir, Some(&interface)).is_err() { continue; }
                         if let Some(router) = &router {
                             if router.status().await != crate::core::router_transaction::CoordinatorStatus::Idle { continue; }
                         }
@@ -1556,12 +1564,13 @@ pub(super) fn spawn_process_liveness_checks(
                             // Re-read status under the gate: queued events may belong to a
                             // replaced supplicant or precede a network transaction.
                             if let Some(status) = wifi.status(&interface).await.filter(|status| status.pid == pid) {
+                                let Some(link_ready) = status.wpa_state.association_ready() else { continue; };
                                 if let Ok(config) = desired.effective().await {
                                     if let Some(config) = config.network.interfaces.get(&interface) {
                                         let client = crate::wifi::WifiClientSpec::from_interface_config(&interface, config).ok().flatten();
                                         if client.as_ref() == Some(&status.spec) {
                                             if let Ok(Some(spec)) = DhcpClientSpec::from_interface_config(&interface, config) {
-                                                dhcp_client.reconcile_with_link_ready(spec, status.wpa_state.is_connected()).await;
+                                                dhcp_client.reconcile_with_link_ready(spec, link_ready).await;
                                             }
                                         }
                                     }

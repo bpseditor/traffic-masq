@@ -1,11 +1,15 @@
 use std::{fmt, net::Ipv4Addr, time::Duration};
 
-use crate::packet::DhcpPacket;
+use crate::packet::{
+    DhcpPacket, OPTION_DNS_SERVERS, OPTION_REBINDING_TIME, OPTION_RENEWAL_TIME, OPTION_ROUTERS,
+    OPTION_SUBNET_MASK,
+};
 
 use super::packet::{Ack, ClientPacketBuilder, Offer, ReplyContext};
 
 const INITIAL_RETRY: Duration = Duration::from_secs(4);
 const MAX_RETRY: Duration = Duration::from_secs(64);
+const MAX_REQUEST_RETRIES: u8 = 3;
 const MAX_JITTER_MS: i64 = 1_000;
 const RESTART_BACKOFF: Duration = Duration::from_secs(4);
 const MIN_TIMER: Duration = Duration::from_millis(1);
@@ -132,22 +136,15 @@ impl DhcpClientStateMachine {
         remembered: Option<Lease>,
         jitter_ms: i32,
     ) -> Vec<Action> {
-        self.xid = Some(xid);
-        self.transaction_started = Some(now);
-        self.retry = 0;
-        self.state = DhcpClientState::Init;
         match remembered.filter(|lease| lease.expires_at > now) {
             Some(lease) => {
-                self.state = DhcpClientState::InitReboot {
-                    lease: lease.clone(),
-                };
+                self.xid = Some(xid);
+                self.transaction_started = Some(now);
+                self.retry = 0;
                 self.state = DhcpClientState::Rebooting { lease };
                 self.send_current(now, jitter_ms)
             }
-            None => {
-                self.state = DhcpClientState::Selecting;
-                self.send_current(now, jitter_ms)
-            }
+            None => self.start_discovery(now, xid, jitter_ms),
         }
     }
 
@@ -250,8 +247,13 @@ impl DhcpClientStateMachine {
             return self.deadline.map(Action::WakeAt).into_iter().collect();
         }
         match self.state.clone() {
-            DhcpClientState::Rebooting { lease } if now >= lease.expires_at => {
-                self.expire_and_restart(now, fresh_xid, jitter_ms, lease)
+            DhcpClientState::Rebooting { lease }
+                if now >= lease.expires_at || self.retry >= MAX_REQUEST_RETRIES =>
+            {
+                self.discard_lease_and_restart(now, fresh_xid, jitter_ms, lease)
+            }
+            DhcpClientState::Requesting { .. } if self.retry >= MAX_REQUEST_RETRIES => {
+                self.start_discovery(now, fresh_xid, jitter_ms)
             }
             DhcpClientState::Selecting
             | DhcpClientState::Requesting { .. }
@@ -260,7 +262,7 @@ impl DhcpClientStateMachine {
                 self.send_current(now, jitter_ms)
             }
             DhcpClientState::Bound { lease } if now >= lease.expires_at => {
-                self.expire_and_restart(now, fresh_xid, jitter_ms, lease)
+                self.discard_lease_and_restart(now, fresh_xid, jitter_ms, lease)
             }
             DhcpClientState::Bound { lease } if now >= lease.rebinding_at => {
                 self.state = DhcpClientState::Rebinding { lease };
@@ -278,7 +280,7 @@ impl DhcpClientStateMachine {
             }
             DhcpClientState::Bound { lease } => self.schedule(lease.renewal_at, now),
             DhcpClientState::Renewing { lease } if now >= lease.expires_at => {
-                self.expire_and_restart(now, fresh_xid, jitter_ms, lease)
+                self.discard_lease_and_restart(now, fresh_xid, jitter_ms, lease)
             }
             DhcpClientState::Renewing { lease } if now >= lease.rebinding_at => {
                 self.state = DhcpClientState::Rebinding { lease };
@@ -289,20 +291,13 @@ impl DhcpClientStateMachine {
             DhcpClientState::Renewing { .. } | DhcpClientState::Rebinding { .. } => {
                 let lease = self.active_lease().cloned().expect("lease state");
                 if now >= lease.expires_at {
-                    self.expire_and_restart(now, fresh_xid, jitter_ms, lease)
+                    self.discard_lease_and_restart(now, fresh_xid, jitter_ms, lease)
                 } else {
                     self.retry = self.retry.saturating_add(1);
                     self.send_current(now, jitter_ms)
                 }
             }
-            DhcpClientState::Backoff => {
-                self.xid = Some(fresh_xid);
-                self.transaction_started = Some(now);
-                self.retry = 0;
-                self.state = DhcpClientState::Init;
-                self.state = DhcpClientState::Selecting;
-                self.send_current(now, jitter_ms)
-            }
+            DhcpClientState::Backoff => self.start_discovery(now, fresh_xid, jitter_ms),
             _ => Vec::new(),
         }
     }
@@ -386,25 +381,35 @@ impl DhcpClientStateMachine {
     }
 
     /// Emit cleanup and lease loss before starting discovery with a fresh transaction ID.
-    fn expire_and_restart(
+    fn discard_lease_and_restart(
         &mut self,
         now: MonotonicTime,
         fresh_xid: u32,
         jitter_ms: i32,
         lease: Lease,
     ) -> Vec<Action> {
-        self.xid = Some(fresh_xid);
+        let mut actions = vec![Action::CleanupNeeded(lease), Action::LeaseLost];
+        actions.extend(self.start_discovery(now, fresh_xid, jitter_ms));
+        actions
+    }
+
+    fn start_discovery(&mut self, now: MonotonicTime, xid: u32, jitter_ms: i32) -> Vec<Action> {
+        self.xid = Some(xid);
         self.transaction_started = Some(now);
         self.retry = 0;
         self.state = DhcpClientState::Selecting;
-        let mut actions = vec![Action::CleanupNeeded(lease), Action::LeaseLost];
-        actions.extend(self.send_current(now, jitter_ms));
-        actions
+        self.send_current(now, jitter_ms)
     }
 
     /// Build the packet for the current state and schedule a jittered retry bounded by lease timers.
     fn send_current(&mut self, now: MonotonicTime, jitter_ms: i32) -> Vec<Action> {
-        let builder = self.builder(now);
+        let builder = self.builder(now).parameter_request_list([
+            OPTION_SUBNET_MASK,
+            OPTION_ROUTERS,
+            OPTION_DNS_SERVERS,
+            OPTION_RENEWAL_TIME,
+            OPTION_REBINDING_TIME,
+        ]);
         let built = match &self.state {
             DhcpClientState::Selecting => builder.discover().map(|p| (p, SendKind::Broadcast)),
             DhcpClientState::Requesting { offer } => builder
