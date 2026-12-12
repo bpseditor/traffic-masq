@@ -1279,6 +1279,7 @@ async fn convergence_releases_access_point_before_starting_station() {
 #[tokio::test]
 async fn managed_wifi_dhcp_tracks_completed_while_wired_stays_ready() {
     let mut config = dhcp_client_reconcile_config();
+    config.network.interfaces.remove("lan0");
     let wifi = config.network.interfaces.get_mut("wan0").expect("wan0");
     wifi.wifi_client = Some(crate::config::WifiClientConfig {
         ssid: "upstream".to_string(),
@@ -1347,7 +1348,7 @@ async fn managed_wifi_dhcp_tracks_completed_while_wired_stays_ready() {
     reconcile_network_runtime_once(
         &DesiredNetworkState::new(config.clone(), overrides.clone()),
         &AddressOwnershipJournal::in_memory(),
-        network,
+        network.clone(),
         &dhcp,
         None::<&FakeWifiReconciler>,
         Some(&wifi_client),
@@ -1365,6 +1366,27 @@ async fn managed_wifi_dhcp_tracks_completed_while_wired_stays_ready() {
             .count(),
         1
     );
+
+    dhcp_client.readiness.lock().await.clear();
+    wifi_client.associations.lock().await.remove("wan0");
+    let failures = reconcile_network_runtime_once(
+        &DesiredNetworkState::new(config, overrides),
+        &AddressOwnershipJournal::in_memory(),
+        network,
+        &dhcp,
+        None::<&FakeWifiReconciler>,
+        Some(&wifi_client),
+        Some(&dhcp_client),
+    )
+    .await
+    .expect("reconcile with unknown station status");
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(failures["wan0"].contains("Wi-Fi association status is unavailable"));
+    assert_eq!(
+        *dhcp_client.readiness.lock().await,
+        [("eth0".to_string(), true)]
+    );
+    assert!(dhcp_client.specs.lock().await.contains_key("wan0"));
 }
 
 #[tokio::test]

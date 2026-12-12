@@ -152,6 +152,17 @@ classification lives in `wifi::supervisor::health`; temporary STA scans and
 their ownership cleanup live in `wifi::client::supervisor::scan`. AP and STA
 readiness remain distinct: AP respawn keeps backoff until health reports
 `ENABLED`, while STA preserves its existing control-endpoint readiness policy.
+For managed stations, DHCP acquisition follows a known supplicant association
+state. An unavailable or unrecognized status leaves the current DHCP runtime
+alone until a later observation provides a result. During rollback, DHCP has
+already been stopped and can be restored in the waiting state without an
+association or lease.
+
+The embedded DHCP client explicitly requests subnet mask, routers, DNS servers
+and renewal/rebinding timers. If none of four DHCPREQUEST attempts yields a
+valid reply while selecting an offer or verifying a remembered address, the
+client starts discovery with a new transaction ID. An expired remembered lease
+triggers discovery sooner, with owned state cleaned up before new acquisition.
 
 Router provisioning rollback restores journaled Wi-Fi credentials before
 restoring runtime services, so reconnecting the previous uplink can obtain a

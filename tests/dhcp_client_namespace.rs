@@ -17,8 +17,8 @@ use traffic_masq::dhcp::client::Lease;
 use traffic_masq::dhcp::packet::{
     finish_options, push_option, DhcpMessageType, DhcpPacket, BOOTREPLY, DHCP_FIXED_HEADER_LEN,
     DHCP_MAGIC_COOKIE, ETHERNET_HLEN, ETHERNET_HTYPE, OPTION_DNS_SERVERS, OPTION_LEASE_TIME,
-    OPTION_MESSAGE_TYPE, OPTION_REBINDING_TIME, OPTION_RENEWAL_TIME, OPTION_ROUTERS,
-    OPTION_SERVER_IDENTIFIER, OPTION_SUBNET_MASK,
+    OPTION_MESSAGE_TYPE, OPTION_PARAMETER_REQUEST_LIST, OPTION_REBINDING_TIME, OPTION_RENEWAL_TIME,
+    OPTION_ROUTERS, OPTION_SERVER_IDENTIFIER, OPTION_SUBNET_MASK,
 };
 
 static NAMESPACE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -632,9 +632,21 @@ fn reply(
     push_option(&mut packet, OPTION_MESSAGE_TYPE, &[kind.as_u8()])?;
     push_option(&mut packet, OPTION_SERVER_IDENTIFIER, &SERVER_IP.octets())?;
     if kind == DhcpMessageType::Ack {
-        push_option(&mut packet, OPTION_SUBNET_MASK, &[255, 255, 255, 0])?;
-        push_option(&mut packet, OPTION_ROUTERS, &SERVER_IP.octets())?;
-        push_option(&mut packet, OPTION_DNS_SERVERS, &[192, 0, 2, 53])?;
+        // Model a server that returns network options only when requested.
+        let requested = request
+            .options
+            .iter()
+            .find(|option| option.code == OPTION_PARAMETER_REQUEST_LIST)
+            .map_or(&[][..], |option| option.value);
+        for (code, value) in [
+            (OPTION_SUBNET_MASK, [255, 255, 255, 0]),
+            (OPTION_ROUTERS, SERVER_IP.octets()),
+            (OPTION_DNS_SERVERS, [192, 0, 2, 53]),
+        ] {
+            if requested.contains(&code) {
+                push_option(&mut packet, code, &value)?;
+            }
+        }
         let (lease, t1, t2) = if mode == "acquire" {
             (60_u32, 30_u32, 52_u32)
         } else {

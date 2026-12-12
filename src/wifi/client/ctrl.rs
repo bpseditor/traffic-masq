@@ -193,6 +193,13 @@ impl WpaState {
     pub fn is_connected(&self) -> bool {
         matches!(self, Self::Completed)
     }
+
+    pub(crate) fn association_ready(&self) -> Option<bool> {
+        match self {
+            Self::Other(_) => None,
+            state => Some(state.is_connected()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

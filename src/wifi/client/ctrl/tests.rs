@@ -124,7 +124,7 @@ fn parses_every_state_of_the_association_machine() {
 
 #[test]
 fn only_completed_counts_as_connected() {
-    assert!(WpaState::Completed.is_connected());
+    assert_eq!(WpaState::Completed.association_ready(), Some(true));
     for state in [
         WpaState::Associated,
         WpaState::FourWayHandshake,
@@ -132,7 +132,7 @@ fn only_completed_counts_as_connected() {
         WpaState::Scanning,
         WpaState::Disconnected,
     ] {
-        assert!(!state.is_connected(), "{state:?}");
+        assert_eq!(state.association_ready(), Some(false), "{state:?}");
     }
 }
 
@@ -144,6 +144,11 @@ fn an_unrecognised_state_is_preserved_rather_than_rejected() {
         WpaState::Other("SOME_FUTURE_STATE".to_string())
     );
     assert!(!status.wpa_state.is_connected());
+    assert_eq!(status.wpa_state.association_ready(), None);
+    assert_eq!(
+        parse_status("").unwrap().wpa_state.association_ready(),
+        None
+    );
 }
 
 #[test]
