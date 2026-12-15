@@ -201,6 +201,21 @@ Use the normal review and commit controls before continuing. Finish editing
 or handling pending changes before returning to setup. Esc returns to the
 task list, then closes the guide.
 
+For **Share Ethernet over Wi-Fi**, choose **Create a Wi-Fi access point**.
+Setup selects a single wired IPv4 default route when available. Choose the
+input explicitly if there are several. Use a free radio with hostapd installed.
+If the radio is currently your Wi-Fi connection, verify wired management and
+release the radio from its current manager before you continue.
+
+Review and confirm the Output role on a new adapter. Enter the network name,
+WPA2 password and two-letter country code. Setup suggests a /24 outside
+observed addresses and non-default routes, enables DHCP with the configured DNS
+defaults and uses 2.4 GHz channel 6. F4 switches to manual AP settings.
+Check that a client can join and obtain an address before confirming the AP.
+Setup then prepares a separate masquerade rule for review. Apply it, check
+Internet access from a client and confirm before the timer expires.
+Rolling back sharing leaves the previously confirmed Wi-Fi settings in place.
+
 In Custom mode, select Wi-Fi or WireGuard dependency presets if needed. Enter presets as one
 comma-separated list (`router,wifi-ap`, for example), or `none` to skip dependency checks.
 Presets install prerequisites only. The wizard separately offers to configure

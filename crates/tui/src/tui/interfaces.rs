@@ -999,6 +999,9 @@ pub(crate) fn render_preview(frame: &mut ratatui::Frame<'_>, area: Rect, app: &m
             )),
         );
     }
+    if app.guide.quick_role.is_some() {
+        lines.insert(0,Line::from("Prepare the Wi-Fi adapter. Confirm this role to continue to network name and password."));
+    }
     let block = panel("Interface · Review changes");
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -1107,6 +1110,16 @@ pub(crate) fn render_pending(frame: &mut ratatui::Frame<'_>, area: Rect, app: &m
         ),
     ];
 
+    if app
+        .guide
+        .quick_pending
+        .as_ref()
+        .is_some_and(|(id, _, _)| id == &change.token)
+    {
+        lines.push(Line::from(
+            "Join the new Wi-Fi and check your IP. Internet sharing comes next.",
+        ));
+    }
     if let Some(progress) = &change.recovery_progress {
         lines.push(Line::from(format!(
             "Cause: {:?}; attempts {}/{}; automatic recovery {}",
@@ -1963,7 +1976,7 @@ pub(crate) async fn submit_dry_run(app: &mut TuiApp, client: &ApiClient) {
         return;
     };
     // Preview is read-only. The separate Apply action confirms these risks.
-    editor.allow_management_change = true;
+    editor.allow_management_change = app.guide.quick_role.is_none();
     let interface = editor.interface.clone();
     let edit = match editor.edit_request() {
         Ok(edit) => edit,
@@ -2054,7 +2067,10 @@ pub(crate) async fn submit_dry_run(app: &mut TuiApp, client: &ApiClient) {
 pub(crate) async fn handle_preview_key(app: &mut TuiApp, key: KeyCode, client: &ApiClient) {
     const PAGE: usize = 10;
     match key {
-        KeyCode::Esc => app.screen = Screen::InterfaceEditor,
+        KeyCode::Esc => {
+            app.guide.quick_role = None;
+            app.screen = Screen::InterfaceEditor;
+        }
         KeyCode::Up | KeyCode::Char('k') => {
             app.interface_ui.preview_scroll = app.interface_ui.preview_scroll.saturating_sub(1);
         }
@@ -2111,6 +2127,12 @@ async fn apply_preview(app: &mut TuiApp, client: &ApiClient) {
         .await
     {
         Ok(Response::NetworkChangePending { change }) => {
+            app.guide.role_token = app
+                .guide
+                .quick_role
+                .take()
+                .filter(|name| name == &change.interface)
+                .map(|_| change.token.clone());
             app.confirmation.pending_focus = 0;
             app.confirmation.pending = Some(change);
             app.confirmation.pending_return_screen = Screen::InterfaceList;
@@ -2177,13 +2199,37 @@ async fn finish_pending(app: &mut TuiApp, client: &ApiClient, commit: bool) {
         return;
     }
     let token = change.token.clone();
+    if commit
+        && app
+            .guide
+            .quick_pending
+            .as_ref()
+            .is_some_and(|(id, _, _)| id == &token)
+    {
+        let radio = change.interface.clone();
+        super::wifi::load_wifi_data(app, client).await;
+        if app.wifi.error.is_some()
+            || !app.wifi.rows.iter().any(|row| {
+                row.interface == radio
+                    && row.ap.as_ref().is_some_and(|ap| {
+                        ap.hostapd_state == traffic_masq_protocol::HostapdStateView::Enabled
+                    })
+            })
+        {
+            app.push_message(
+                LogLevel::Warn,
+                "Wi-Fi is not ready. Retry before timeout or roll back and check the channel.",
+            );
+            return;
+        }
+    }
     let request = if commit {
         Request::CommitNetworkChange {
-            token: change.token.clone(),
+            token: token.clone(),
         }
     } else {
         Request::RollbackNetworkChange {
-            token: change.token.clone(),
+            token: token.clone(),
         }
     };
 
@@ -2197,8 +2243,22 @@ async fn finish_pending(app: &mut TuiApp, client: &ApiClient, commit: bool) {
             app.interface_ui.preview = None;
             app.interface_ui.editor = None;
             app.screen = app.confirmation.pending_return_screen;
+            if app.guide.role_token.take().as_ref() == Some(&token) {
+                app.screen = Screen::Wifi;
+                super::wifi::load_wifi_data(app, client).await;
+                super::wifi::quick::start(app, client).await;
+            } else if let Some((_, radio, input)) = app
+                .guide
+                .quick_pending
+                .take()
+                .filter(|(id, _, _)| id == &token)
+            {
+                super::forwarding::quick_sharing(app, client, radio, input).await;
+            }
         }
         Ok(Response::NetworkChangeRolledBack { .. }) if !commit => {
+            app.guide.role_token = None;
+            app.guide.quick_pending = None;
             app.push_message(LogLevel::Info, "Network change rolled back");
             app.dashboard
                 .pending_network_changes

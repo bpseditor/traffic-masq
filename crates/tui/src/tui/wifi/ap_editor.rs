@@ -118,13 +118,28 @@ pub(crate) fn render_wifi_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app
         )));
     }
     let settings = ap_settings(editor);
+    let quick = editor.quick_uplink.as_deref();
+    if let Some(input) = quick {
+        lines[0] = Line::from(format!(
+            "1/2   {input} → {}   WPA2   DHCP on {}",
+            editor.interface, editor.subnet
+        ));
+    }
     let values = [
         (
             WifiField::ProfileId,
             "Profile ID",
             editor.profile_id.clone(),
         ),
-        (WifiField::Ssid, "SSID", editor.ssid.clone()),
+        (
+            WifiField::Ssid,
+            if quick.is_some() {
+                "Network name"
+            } else {
+                "SSID"
+            },
+            editor.ssid.clone(),
+        ),
         (
             WifiField::Security,
             "Security",
@@ -132,12 +147,20 @@ pub(crate) fn render_wifi_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app
         ),
         (
             WifiField::Passphrase,
-            "Passphrase",
+            if quick.is_some() {
+                "Password"
+            } else {
+                "Passphrase"
+            },
             masked(&editor.passphrase, editor.existing),
         ),
         (
             WifiField::CountryCode,
-            "Country",
+            if quick.is_some() {
+                "Country code"
+            } else {
+                "Country"
+            },
             editor.country_code.clone(),
         ),
         (WifiField::Band, "Band", settings.band.to_string()),
@@ -258,6 +281,11 @@ pub(crate) fn render_wifi_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app
     if let Some(index) = fields
         .iter()
         .position(|field| matches!(field, WifiField::Apply | WifiField::SaveProfile))
+        .map(|index| {
+            index
+                + usize::from(!editor.profile_mode)
+                + usize::from(editor.concurrent_parent.is_some())
+        })
     {
         if index >= offset && index < offset + body_height as usize {
             app.ui.buttons.push((
@@ -270,7 +298,9 @@ pub(crate) fn render_wifi_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app
         Paragraph::new(lines.into_iter().skip(offset).collect::<Vec<_>>()),
         Rect::new(inner.x, inner.y, inner.width, body_height),
     );
-    let warning = if editor.configure_dhcp {
+    let warning = if quick.is_some() {
+        "Password: 8–63 printable ASCII characters. Country: two letters."
+    } else if editor.configure_dhcp {
         "DHCP: derive pool from LAN subnet; new servers use Settings DNS defaults."
     } else if editor.disable_dhcp {
         "DHCP: stop the server on this interface."
@@ -280,14 +310,20 @@ pub(crate) fn render_wifi_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app
     frame.render_widget(
         Paragraph::new(vec![
             Line::from(warning),
-            Line::from(if editor.profile_mode {
+            Line::from(if quick.is_some() {
+                "After Commit, review Internet sharing separately (step 2)."
+            } else if editor.profile_mode {
                 "Saving a profile does not change the running access point."
             } else if editor.offline_intent.is_some() {
                 "Save applies automatically when the interface returns."
             } else {
                 "Apply is tentative; confirm before the rollback timer expires."
             }),
-            Line::from("↑/↓: scroll fields | Enter/Space: choose | +/-: client limit"),
+            Line::from(if quick.is_some() {
+                "Enter: next   ↑/↓: move   F4: advanced settings   Esc: back"
+            } else {
+                "↑/↓: scroll fields | Enter/Space: choose | +/-: client limit"
+            }),
         ])
         .style(Style::default().fg(theme::WARN)),
         Rect::new(
@@ -363,6 +399,9 @@ pub(crate) async fn handle_wifi_editor_key(app: &mut TuiApp, key: KeyCode, clien
         return;
     }
     match key {
+        KeyCode::F(4) if editor.quick_uplink.is_some() => {
+            editor.quick_uplink = None;
+        }
         KeyCode::Esc if editor.dirty => editor.discard_requested = true,
         KeyCode::Esc => close_editor(app),
         KeyCode::Enter if editor.field == WifiField::SaveProfile && editor.profile_mode => {
@@ -455,6 +494,40 @@ pub(crate) async fn handle_wifi_editor_key(app: &mut TuiApp, key: KeyCode, clien
             editor.radio_settings = Some(settings);
         }
         KeyCode::Enter if editor.field == WifiField::Apply && !editor.profile_mode => {
+            if editor.quick_uplink.is_some() {
+                let invalid = if editor.ssid.trim().is_empty() || editor.ssid.len() > 32 {
+                    Some((WifiField::Ssid, "Enter a network name of 1–32 bytes."))
+                } else if !(8..=63).contains(&editor.passphrase.len())
+                    || !editor
+                        .passphrase
+                        .bytes()
+                        .all(|b| b.is_ascii_graphic() || b == b' ')
+                {
+                    Some((
+                        WifiField::Passphrase,
+                        "Use 8–63 printable ASCII characters for the password.",
+                    ))
+                } else if editor.country_code.trim().len() != 2
+                    || !editor
+                        .country_code
+                        .trim()
+                        .bytes()
+                        .all(|b| b.is_ascii_alphabetic())
+                {
+                    Some((
+                        WifiField::CountryCode,
+                        "Enter the two-letter country code where the radio operates.",
+                    ))
+                } else {
+                    None
+                };
+                if let Some((field, reason)) = invalid {
+                    editor.field = field;
+                    editor.reset_cursor();
+                    app.push_message(LogLevel::Warn, reason);
+                    return;
+                }
+            }
             editor.reviewing = true;
             app.interface_ui.preview_scroll = 0;
         }
@@ -641,6 +714,13 @@ async fn apply_ap_editor(app: &mut TuiApp, client: &ApiClient) {
                 LogLevel::Info,
                 "Access point change applied tentatively; confirm it before the rollback timer expires",
             );
+            app.guide.quick_pending = editor.quick_uplink.as_ref().map(|input| {
+                (
+                    change.token.clone(),
+                    editor.interface.clone(),
+                    input.clone(),
+                )
+            });
             app.confirmation.pending_focus = 0;
             app.confirmation.pending = Some(change);
             app.confirmation.pending_return_screen = Screen::Wifi;
