@@ -448,6 +448,15 @@ initially checked for new interfaces; existing saved policies are preserved.
 Uncheck it and open **Advanced** to enter a fixed MAC or generate a fixed address
 once. See [MAC policy and rotation rules](configuration.md#interface-mac-address).
 Help follows the selected field, and **Review changes** stays at the bottom.
+From the DHCP server or client list, press **i** to edit the selected port.
+The DHCP client list includes present ports even before a policy is configured.
+Use **↑/↓** to see lease details and available actions for each port.
+
+Press **Esc** to leave an unchanged editor. In the interface, AP, Wi-Fi profile,
+DHCP client and router settings editors, **Esc** with unsaved edits opens a prompt.
+Press **Esc** again or **D** to discard those edits, or **C** to continue editing.
+These shortcuts apply only to the unsaved edits prompt.
+
 Leaving a changed interface or AP editor offers **Keep draft**, **Discard edits**, or **Continue editing**. Drafts
 remain in memory for this TUI session, including entered AP credentials; reopen
 the same interface or AP profile to resume. Closing the TUI loses these drafts.

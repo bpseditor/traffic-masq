@@ -830,7 +830,7 @@ pub(in crate::tui) fn discard_confirmation(
                     format!("Interface: {}", editor.interface)
                 },
                 "Keep draft retains edits and entered credentials in memory for this session. Discard removes them without changing the network.".into(),
-                "Cancel returns to editing.".into(),
+                "Esc or D discards edits. C continues editing.".into(),
             ],
         })
 }

@@ -1217,21 +1217,15 @@ async fn handle_mouse(app: &mut TuiApp, mouse: MouseEvent, client: &ApiClient, d
                 .content_area
                 .is_some_and(|area| layout::point_in_rect(point, area))
         {
-            if let Some(key) = app
+            if let Some(&(_, slot)) = app
                 .ui
                 .buttons
                 .iter()
                 .find(|(rect, _)| layout::point_in_rect(point, *rect))
-                .and_then(|(_, slot)| confirmation::key_for_slot(*slot))
             {
-                app.confirmation.confirmation_focus = if key == KeyCode::Delete {
-                    2
-                } else if key == KeyCode::Esc {
-                    1
-                } else {
-                    0
-                };
-                handle_key(app, key, client, direct).await;
+                // Clicks activate a specific button, independent of keyboard shortcuts.
+                app.confirmation.confirmation_focus = slot;
+                handle_key(app, KeyCode::Enter, client, direct).await;
             }
         }
         return;
@@ -1886,6 +1880,7 @@ async fn handle_key(app: &mut TuiApp, key: KeyCode, client: &ApiClient, direct: 
 
     let key = if let Some(dialog) = confirmation::current(app) {
         let count = if dialog.secondary.is_some() { 3 } else { 2 };
+        let discard = confirmation::discard_key(app.screen, &dialog);
         match key {
             KeyCode::PageUp => {
                 app.confirmation.confirmation_scroll =
@@ -1920,7 +1915,12 @@ async fn handle_key(app: &mut TuiApp, key: KeyCode, client: &ApiClient, direct: 
             }
             KeyCode::Enter => confirmation::key_for_slot(app.confirmation.confirmation_focus)
                 .unwrap_or(KeyCode::Esc),
-            KeyCode::Esc => KeyCode::Esc,
+            KeyCode::Esc => discard.unwrap_or(KeyCode::Esc),
+            KeyCode::Char('d' | 'D') => match discard {
+                Some(key) => key,
+                None => return,
+            },
+            KeyCode::Char('c' | 'C') if discard.is_some() => KeyCode::Esc,
             KeyCode::Delete if dialog.secondary.is_some() => KeyCode::Delete,
             _ => return,
         }

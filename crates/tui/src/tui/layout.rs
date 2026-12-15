@@ -313,6 +313,13 @@ pub(crate) fn help_pairs(app: &TuiApp) -> Vec<(&'static str, &'static str)> {
             2 => dialog.secondary.unwrap_or("cancel"),
             _ => "cancel",
         };
+        if super::confirmation::discard_key(app.screen, &dialog).is_some() {
+            return vec![
+                ("Esc/D", "discard edits"),
+                ("C", "keep editing"),
+                ("Enter", action),
+            ];
+        }
         return vec![("Enter", action), ("Esc", "cancel"), ("PgUp/Dn", "details")];
     }
     if app.screen == Screen::PendingChange {
@@ -442,7 +449,14 @@ pub(crate) fn screen_help_pairs(screen: Screen) -> Vec<(&'static str, &'static s
             ("r", "refresh"),
             ("Esc", "profiles"),
         ],
-        Screen::InterfaceList | Screen::DhcpInterfaceList => vec![
+        Screen::DhcpInterfaceList => vec![
+            ("↑/↓", "move"),
+            ("Enter", "DHCP server"),
+            ("i", "edit port"),
+            ("←/→", "section"),
+            ("Esc", "back"),
+        ],
+        Screen::InterfaceList => vec![
             ("↑/↓", "move"),
             ("←/→", "section"),
             ("Enter", "select"),

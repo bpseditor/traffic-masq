@@ -487,6 +487,7 @@ pub(crate) async fn handle_dhcp_interface_list_key(
     client: &ApiClient,
 ) {
     match key {
+        KeyCode::Char('i') => super::interfaces::open_editor(app, client).await,
         KeyCode::Esc => app.screen = Screen::Dashboard,
         KeyCode::Up => {
             super::interfaces::set_interface_selection(
