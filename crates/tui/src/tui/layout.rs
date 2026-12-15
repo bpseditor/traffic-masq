@@ -4,6 +4,16 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
+mod actions;
+pub(crate) use actions::ActionBar;
+
+pub(crate) fn selected_row() -> Style {
+    Style::default()
+        .fg(theme::TEXT)
+        .bg(ratatui::style::Color::Rgb(25, 49, 66))
+        .add_modifier(Modifier::BOLD)
+}
+
 use super::theme;
 use super::{active_sections, section_of_app, Screen, Section, TuiApp};
 
@@ -590,31 +600,18 @@ pub(crate) fn render_change_review(
         Paragraph::new(lines).scroll(((*scroll).min(u16::MAX as usize) as u16, 0)),
         chunks[0],
     );
-    for (index, label) in [
-        if offline {
-            "[Save for device return]"
-        } else {
-            "[Apply temporarily]"
-        },
-        "[Back to editing]",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let rect = Rect::new(chunks[1].x, chunks[1].y + index as u16, chunks[1].width, 1)
-            .intersection(chunks[1]);
-        if !rect.is_empty() {
-            frame.render_widget(
-                Paragraph::new(field_row(
-                    label,
-                    cancel_selected == (index == 1),
-                    Style::default().fg(theme::ACCENT),
-                )),
-                rect,
-            );
-            ui.buttons.push((rect, index));
-        }
-    }
+    let apply = if offline {
+        "Save for device return"
+    } else {
+        "Apply temporarily"
+    };
+    ActionBar::new(chunks[1].width, [apply, "Back to editing"]).render(
+        frame,
+        chunks[1],
+        ui,
+        Some(usize::from(cancel_selected)),
+        &[],
+    );
 }
 
 pub(crate) fn wrap_lines(lines: Vec<Line<'static>>, width: u16) -> Vec<Line<'static>> {

@@ -354,43 +354,16 @@ pub(crate) fn render_dhcp_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app
             DHCP_DISABLE_LABEL
         },
     ];
-    let mut x = bar.x;
-    for (slot, label) in labels.into_iter().enumerate() {
-        let active = editor.field == [DhcpField::Save, DhcpField::Leases, DhcpField::Disable][slot];
-        let text = if active {
-            format!("[>{label}<]")
-        } else {
-            format!("[ {label} ]")
-        };
-        let width = text.len() as u16;
-        if slot == 2 {
-            x = bar.right().saturating_sub(width);
-        }
-        if bar.height == 0 || x < bar.x || x + width > bar.right() {
-            continue;
-        }
-
-        let style = if active {
-            Style::default()
-                .bg(if slot == 2 {
-                    theme::WARN
-                } else {
-                    theme::SELECTED_BG
-                })
-                .fg(theme::SELECTED_FG)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(if slot == 2 {
-                theme::WARN
-            } else {
-                theme::ACCENT
-            })
-        };
-        let rect = Rect::new(x, bar.bottom() - 1, width, 1);
-        frame.render_widget(Paragraph::new(text).style(style), rect);
-        app.ui.buttons.push((rect, slot));
-        x += width + 2;
-    }
+    let selected = [DhcpField::Save, DhcpField::Leases, DhcpField::Disable]
+        .iter()
+        .position(|field| *field == editor.field);
+    super::layout::ActionBar::new(bar.width, labels).render(
+        frame,
+        bar,
+        &mut app.ui,
+        selected,
+        &[2],
+    );
 }
 
 pub(crate) fn render_dhcp_leases(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiApp) {

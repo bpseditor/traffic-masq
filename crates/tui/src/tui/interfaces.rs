@@ -392,12 +392,7 @@ pub(crate) fn render_interface_inventory(
                     Cell::from(label).style(Style::default().fg(color)),
                 ]);
                 if index == selected {
-                    row.style(
-                        Style::default()
-                            .bg(ratatui::style::Color::Rgb(25, 49, 66))
-                            .fg(ratatui::style::Color::White)
-                            .add_modifier(Modifier::BOLD),
-                    )
+                    row.style(super::layout::selected_row())
                 } else {
                     row
                 }
@@ -832,14 +827,21 @@ pub(crate) fn render_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mu
             (RESET_LABEL, InterfaceEditorField::Reset, RESET_BUTTON_SLOT),
         ]);
     }
-    for (index, (label, field, slot)) in actions.into_iter().enumerate() {
-        let rect = Rect::new(chunks[2].x, chunks[2].y + index as u16, chunks[2].width, 1)
-            .intersection(chunks[2]);
-        if !rect.is_empty() {
-            frame.render_widget(Paragraph::new(row(label, field)), rect);
-            app.ui.buttons.push((rect, slot));
-        }
-    }
+    let selected = actions
+        .iter()
+        .find(|(_, field, _)| editor.field == *field)
+        .map(|(_, _, slot)| *slot);
+    let bar = super::layout::ActionBar::mapped(
+        chunks[2].width,
+        actions.iter().map(|(label, _, slot)| (*slot, *label)),
+    );
+    bar.render(
+        frame,
+        chunks[2],
+        &mut app.ui,
+        selected,
+        &[FORGET_BUTTON_SLOT, RESET_BUTTON_SLOT],
+    );
     // Keep both a selected input and its validation message in the viewport.
     let offset = super::layout::focused_lines_offset(&lines, chunks[0].height.saturating_sub(1));
     for (index, slot) in [
