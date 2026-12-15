@@ -451,6 +451,13 @@ Help follows the selected field, and **Review changes** stays at the bottom.
 From the DHCP server or client list, press **i** to edit the selected port.
 Closing the port editor returns you to the same list. In the server list, press
 **l** to view the selected port’s leases and **Esc** to return.
+
+Press **s** on a managed Output in the DHCP server list to start Internet sharing.
+Check the selected LAN and default uplink, then press **v** to review the draft.
+**Esc** in the new connection form returns to the DHCP list. If the LAN already
+has sharing rules, **s** selects the first matching rule in Internet sharing.
+Without a separate default uplink, choose an exit manually in **Route → Internet sharing**.
+
 The DHCP client list includes present ports even before a policy is configured.
 Use **↑/↓** to see lease details and available actions for each port.
 

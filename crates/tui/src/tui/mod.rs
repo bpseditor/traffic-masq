@@ -733,6 +733,8 @@ async fn run_loop(
             if let Some(input) = input {
                 let snapshot = draw_app(terminal, &mut app, direct)?.buffer.clone();
                 let deadline = pending_deadline(&app);
+                let had_pending_change =
+                    app.confirmation.pending.is_some() || app.router_ui.router_pending.is_some();
                 let action_client = client.cancellable();
                 let action = async {
                     match input {
@@ -775,6 +777,14 @@ async fn run_loop(
                 .is_some()
                 {
                     app.should_quit = true;
+                }
+                // A commit or rollback can change port ownership and running DHCP
+                // servers. Refresh before the next shortcut uses the old snapshot.
+                if had_pending_change
+                    && app.confirmation.pending.is_none()
+                    && app.router_ui.router_pending.is_none()
+                {
+                    last_refresh = None;
                 }
                 draw_app(terminal, &mut app, direct)?;
             }
