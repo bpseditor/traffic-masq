@@ -41,9 +41,10 @@ pub(super) fn discard_key(screen: Screen, dialog: &Dialog) -> Option<KeyCode> {
         Screen::InterfaceEditor | Screen::WifiEditor if dialog.secondary.is_some() => {
             Some(KeyCode::Delete)
         }
-        Screen::WifiProfileEditor | Screen::DhcpClientEditor | Screen::RouterSettings => {
-            Some(KeyCode::Enter)
-        }
+        Screen::WifiProfileEditor
+        | Screen::DhcpEditor
+        | Screen::DhcpClientEditor
+        | Screen::RouterSettings => Some(KeyCode::Enter),
         _ => None,
     }
 }
@@ -53,6 +54,7 @@ pub(super) fn current(app: &TuiApp) -> Option<Dialog> {
         Screen::WifiProfiles | Screen::WifiApProfiles => super::wifi::profile_delete_dialog(app),
         Screen::WifiEditor => super::wifi::discard_confirmation(app),
         Screen::WifiProfileEditor => super::wifi::profile_exit_confirmation(app),
+        Screen::DhcpEditor => super::dhcp::exit_confirmation(app),
         Screen::DhcpClientEditor => super::dhcp_client_editor::exit_confirmation(app),
         Screen::RouterSettings => super::router_settings::exit_confirmation(app),
         Screen::InterfaceEditor => super::interfaces::confirmation(app),

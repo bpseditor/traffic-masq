@@ -449,11 +449,13 @@ Uncheck it and open **Advanced** to enter a fixed MAC or generate a fixed addres
 once. See [MAC policy and rotation rules](configuration.md#interface-mac-address).
 Help follows the selected field, and **Review changes** stays at the bottom.
 From the DHCP server or client list, press **i** to edit the selected port.
+Closing the port editor returns you to the same list. In the server list, press
+**l** to view the selected port’s leases and **Esc** to return.
 The DHCP client list includes present ports even before a policy is configured.
 Use **↑/↓** to see lease details and available actions for each port.
 
 Press **Esc** to leave an unchanged editor. In the interface, AP, Wi-Fi profile,
-DHCP client and router settings editors, **Esc** with unsaved edits opens a prompt.
+DHCP server, DHCP client and router settings editors, **Esc** with unsaved edits opens a prompt.
 Press **Esc** again or **D** to discard those edits, or **C** to continue editing.
 These shortcuts apply only to the unsaved edits prompt.
 

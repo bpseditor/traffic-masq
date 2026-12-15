@@ -107,6 +107,10 @@ impl InterfaceEditor {
         }
     }
 
+    fn can_use_dhcp_client(&self) -> bool {
+        self.role == InterfaceRole::Input && self.managed && self.cidr.trim().is_empty()
+    }
+
     fn dirty(&self) -> bool {
         self.dhcp_client_enabled != self.original_dhcp_client_enabled
             || self.randomize_mac != self.original_randomize_mac
@@ -211,12 +215,7 @@ impl InterfaceEditor {
             );
         }
         Ok(InterfaceEditRequest {
-            dhcp_client_enabled: Some(
-                self.dhcp_client_enabled
-                    && self.role == InterfaceRole::Input
-                    && self.managed
-                    && self.cidr.trim().is_empty(),
-            ),
+            dhcp_client_enabled: Some(self.dhcp_client_enabled && self.can_use_dhcp_client()),
             wifi_concurrent: self.wifi_concurrent,
             randomize_mac: self.randomize_mac && self.managed,
             mac_address,
@@ -691,10 +690,13 @@ pub(crate) fn render_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mu
     ));
     let dhcp_client_row = lines.len();
     lines.push(row(
-        &format!(
-            "[{}] Enable DHCP client (Input, managed, no static IPv4)",
-            if editor.dhcp_client_enabled { "x" } else { " " }
-        ),
+        if !editor.can_use_dhcp_client() {
+            "DHCP client: off (requires managed Input without static IPv4)"
+        } else if editor.dhcp_client_enabled {
+            "[x] Enable DHCP client"
+        } else {
+            "[ ] Enable DHCP client"
+        },
         InterfaceEditorField::DhcpClient,
     ));
     if editor.wifi_concurrent {
@@ -948,11 +950,7 @@ pub(crate) fn render_preview(frame: &mut ratatui::Frame<'_>, area: Rect, app: &m
     if let Some(editor) = &app.interface_ui.editor {
         lines.push(Line::from(format!(
             "DHCP client: {}",
-            if editor.dhcp_client_enabled
-                && editor.role == InterfaceRole::Input
-                && editor.managed
-                && editor.cidr.trim().is_empty()
-            {
+            if editor.dhcp_client_enabled && editor.can_use_dhcp_client() {
                 "enabled"
             } else {
                 "disabled"
@@ -1367,6 +1365,10 @@ fn initial_randomize_mac(
 }
 
 pub(crate) async fn open_editor(app: &mut TuiApp, client: &ApiClient) {
+    app.interface_ui.editor_origin = match app.screen {
+        Screen::DhcpInterfaceList | Screen::DhcpClient => Some(app.screen),
+        _ => None,
+    };
     let Some(name) = selected_interface_name(app) else {
         return;
     };
@@ -1679,7 +1681,7 @@ pub(crate) async fn handle_editor_key(app: &mut TuiApp, key: KeyCode, client: &A
         .and_then(|editor| super::interface_status::relationship(app, &editor.interface))
         .is_some_and(|relation| relation.starts_with("Wi-Fi AP of "));
     let Some(editor) = app.interface_ui.editor.as_mut() else {
-        app.screen = Screen::InterfaceList;
+        app.screen = app.interface_ui.editor_return_screen();
         return;
     };
 
@@ -1688,7 +1690,7 @@ pub(crate) async fn handle_editor_key(app: &mut TuiApp, key: KeyCode, client: &A
             KeyCode::Esc => editor.exit_requested = false,
             KeyCode::Delete => {
                 app.interface_ui.editor = None;
-                app.screen = Screen::InterfaceList;
+                app.screen = app.interface_ui.editor_return_screen();
             }
             KeyCode::Enter => {
                 let mut draft = app.interface_ui.editor.take().unwrap();
@@ -1696,7 +1698,7 @@ pub(crate) async fn handle_editor_key(app: &mut TuiApp, key: KeyCode, client: &A
                 app.interface_ui
                     .interface_drafts
                     .insert(draft.interface.clone(), draft);
-                app.screen = Screen::InterfaceList;
+                app.screen = app.interface_ui.editor_return_screen();
                 app.push_message(
                     LogLevel::Info,
                     "Draft kept for this session; reopen the interface to resume",
@@ -1743,7 +1745,7 @@ pub(crate) async fn handle_editor_key(app: &mut TuiApp, key: KeyCode, client: &A
                         format!("Saved configuration updated for {interface}")
                     },
                 );
-                app.screen = Screen::InterfaceList;
+                app.screen = app.interface_ui.editor_return_screen();
             }
             Ok(Response::Error { message }) => app.push_message(LogLevel::Error, message),
             result => app.push_message(
@@ -1773,7 +1775,7 @@ pub(crate) async fn handle_editor_key(app: &mut TuiApp, key: KeyCode, client: &A
         KeyCode::Esc if editor.dirty() => editor.exit_requested = true,
         KeyCode::Esc => {
             app.interface_ui.editor = None;
-            app.screen = Screen::InterfaceList;
+            app.screen = app.interface_ui.editor_return_screen();
         }
         KeyCode::Up | KeyCode::Char('k')
             if !matches!(
@@ -1840,7 +1842,14 @@ pub(crate) async fn handle_editor_key(app: &mut TuiApp, key: KeyCode, client: &A
                 }
             }
             InterfaceEditorField::DhcpClient => {
-                editor.dhcp_client_enabled = !editor.dhcp_client_enabled;
+                if editor.can_use_dhcp_client() {
+                    editor.dhcp_client_enabled = !editor.dhcp_client_enabled;
+                } else {
+                    app.push_message(
+                        LogLevel::Warn,
+                        "DHCP client requires a managed Input with no static IPv4 address.",
+                    );
+                }
             }
             InterfaceEditorField::Role => editor.cycle_role(),
             InterfaceEditorField::Managed => {
@@ -2049,7 +2058,7 @@ pub(crate) async fn submit_dry_run(app: &mut TuiApp, client: &ApiClient) {
                     LogLevel::Info,
                     format!("Saved immediately for {interface}; applies on device return. No automatic rollback."),
                 );
-                app.screen = Screen::InterfaceList;
+                app.screen = app.interface_ui.editor_return_screen();
             }
             Ok(Response::Error { message }) => app.push_message(LogLevel::Error, message),
             result => app.push_message(LogLevel::Error, format!("Save failed: {result:?}")),
@@ -2119,7 +2128,7 @@ pub(crate) async fn handle_preview_key(app: &mut TuiApp, key: KeyCode, client: &
 
 async fn apply_preview(app: &mut TuiApp, client: &ApiClient) {
     let Some(editor) = &app.interface_ui.editor else {
-        app.screen = Screen::InterfaceList;
+        app.screen = app.interface_ui.editor_return_screen();
         return;
     };
     let edit = match editor.edit_request() {
@@ -2146,7 +2155,7 @@ async fn apply_preview(app: &mut TuiApp, client: &ApiClient) {
                 .map(|_| change.token.clone());
             app.confirmation.pending_focus = 0;
             app.confirmation.pending = Some(change);
-            app.confirmation.pending_return_screen = Screen::InterfaceList;
+            app.confirmation.pending_return_screen = app.interface_ui.editor_return_screen();
             app.screen = Screen::PendingChange;
         }
         Ok(Response::Error { message }) => app.push_message(LogLevel::Error, message),

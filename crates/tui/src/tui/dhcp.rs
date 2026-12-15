@@ -41,6 +41,23 @@ pub(crate) struct DhcpEditor {
 }
 
 impl DhcpEditor {
+    fn values(&self) -> [&str; 5] {
+        [
+            &self.pool_start,
+            &self.pool_end,
+            &self.router,
+            &self.dns_servers,
+            &self.lease_seconds,
+        ]
+    }
+
+    fn open(self, app: &mut TuiApp) {
+        app.dhcp_ui.server_original = self.values().map(str::to_owned);
+        app.dhcp_ui.server_exit_requested = false;
+        app.dhcp_ui.dhcp_editor = Some(self);
+        app.screen = Screen::DhcpEditor;
+    }
+
     fn edit_request(&self) -> anyhow::Result<DhcpEditRequest> {
         let dns_servers = self
             .dns_servers
@@ -253,6 +270,16 @@ const DHCP_LEASES_LABEL: &str = "View leases";
 const DHCP_DISABLE_LABEL: &str = "Disable DHCP";
 
 pub(crate) fn render_dhcp_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiApp) {
+    if let Some(dialog) = exit_confirmation(app) {
+        dialog.render(
+            frame,
+            area,
+            &mut app.ui,
+            app.confirmation.confirmation_focus,
+            app.confirmation.confirmation_scroll,
+        );
+        return;
+    }
     let Some(editor) = &app.dhcp_ui.dhcp_editor else {
         return;
     };
@@ -487,6 +514,11 @@ pub(crate) async fn handle_dhcp_interface_list_key(
     client: &ApiClient,
 ) {
     match key {
+        KeyCode::Char('l') => {
+            if let Some(name) = super::interfaces::selected_interface_name(app) {
+                open_dhcp_leases(app, client, name, Screen::DhcpInterfaceList).await;
+            }
+        }
         KeyCode::Char('i') => super::interfaces::open_editor(app, client).await,
         KeyCode::Esc => app.screen = Screen::Dashboard,
         KeyCode::Up => {
@@ -589,7 +621,7 @@ pub(crate) async fn open_dhcp_editor(app: &mut TuiApp, client: &ApiClient) {
         }) => {
             let pool_start = spec.pool_start.to_string();
             let cursor = super::input::grapheme_count(&pool_start);
-            app.dhcp_ui.dhcp_editor = Some(DhcpEditor {
+            DhcpEditor {
                 interface,
                 offline_intent,
                 field: DhcpField::PoolStart,
@@ -604,8 +636,8 @@ pub(crate) async fn open_dhcp_editor(app: &mut TuiApp, client: &ApiClient) {
                     .join(","),
                 lease_seconds: spec.lease_seconds.to_string(),
                 cursor,
-            });
-            app.screen = Screen::DhcpEditor;
+            }
+            .open(app);
         }
         Ok(Response::DhcpConfig { spec: None, .. }) => {
             let defaults = match super::dns_defaults::fetch(client).await {
@@ -653,7 +685,7 @@ pub(crate) async fn open_dhcp_editor(app: &mut TuiApp, client: &ApiClient) {
                 .map(|(start, end)| (start.to_string(), end.to_string()))
                 .unwrap_or_default();
             let cursor = super::input::grapheme_count(&pool_start);
-            app.dhcp_ui.dhcp_editor = Some(DhcpEditor {
+            DhcpEditor {
                 interface,
                 offline_intent,
                 field: DhcpField::PoolStart,
@@ -663,8 +695,8 @@ pub(crate) async fn open_dhcp_editor(app: &mut TuiApp, client: &ApiClient) {
                 dns_servers: super::dns_defaults::format_servers(&defaults),
                 lease_seconds: "86400".to_string(),
                 cursor,
-            });
-            app.screen = Screen::DhcpEditor;
+            }
+            .open(app);
         }
         Ok(Response::Error { message }) => app.push_message(LogLevel::Error, message),
         Ok(response) => app.push_message(
@@ -804,14 +836,42 @@ pub(crate) async fn handle_dhcp_leases_key(app: &mut TuiApp, key: KeyCode, clien
     }
 }
 
+pub(super) fn exit_confirmation(app: &TuiApp) -> Option<super::confirmation::Dialog> {
+    let editor = app.dhcp_ui.dhcp_editor.as_ref()?;
+    app.dhcp_ui.server_exit_requested.then(|| {
+        super::confirmation::discard_edits_dialog(
+            "Leave DHCP server editor?",
+            format!("Interface: {}", editor.interface),
+        )
+    })
+}
+
 pub(crate) async fn handle_dhcp_editor_key(app: &mut TuiApp, key: KeyCode, client: &ApiClient) {
     let Some(editor) = app.dhcp_ui.dhcp_editor.as_mut() else {
         app.screen = Screen::DhcpInterfaceList;
         return;
     };
 
+    if app.dhcp_ui.server_exit_requested {
+        match key {
+            KeyCode::Enter => {
+                app.dhcp_ui.dhcp_editor = None;
+                app.screen = Screen::DhcpInterfaceList;
+            }
+            KeyCode::Esc => {}
+            _ => return,
+        }
+        app.dhcp_ui.server_exit_requested = false;
+        return;
+    }
     match key {
-        KeyCode::Esc => app.screen = Screen::DhcpInterfaceList,
+        KeyCode::Esc if editor.values() != app.dhcp_ui.server_original => {
+            app.dhcp_ui.server_exit_requested = true
+        }
+        KeyCode::Esc => {
+            app.dhcp_ui.dhcp_editor = None;
+            app.screen = Screen::DhcpInterfaceList;
+        }
         KeyCode::Up => {
             editor.field = previous_dhcp_field(editor.field);
             editor.reset_cursor();
