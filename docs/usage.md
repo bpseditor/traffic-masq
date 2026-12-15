@@ -169,18 +169,39 @@ Build or unpack a release with both binaries in the same directory, then run:
 sudo ./traffic-masqd install
 ```
 
-The installer uses an English-language wizard. Its defaults grant TUI access
-to the user who invoked sudo (or root alone if that user is unknown), select
-routing dependencies, install missing packages, start the daemon and enable
-boot autostart. Advanced settings and password setup are deferred. Review the
-plan at the final prompt before applying it.
+A new interactive installation with the standard paths offers three choices.
+
+- **Recommended** grants access to the non-root user who invoked sudo, or
+  keeps root-only access if no such user is available. It checks routing
+  dependencies and proposes installing any missing packages. Review the
+  summary, use `d` for details and press Enter to install. The installer
+  starts the daemon, enables autostart on supported systems and opens the
+  local TUI. It leaves network interfaces with their current owners.
+- **Custom** opens the full wizard for dependency presets, local access,
+  service startup, paths, optional management DHCP and initial credentials.
+- **Cancel** exits before installation.
+
+Existing configurations and explicit options such as `--user`, `--dhcp-client`
+and `--init-system none` go directly to the detailed wizard. With `--dry-run`
+the installer prints the full plan and exits without launching the client.
 
 If you deferred setup, leave the daemon running and open the local client with
 `sudo /usr/local/bin/traffic-masq`. Choose a device password of at least 12
 characters. Leave the new password blank to cancel and resume later. There is
 no default password.
 
-Select Wi-Fi or WireGuard dependency presets if needed. Enter presets as one
+After local password creation, **Setup** offers Ethernet to Wi-Fi, Wi-Fi to
+Ethernet, VPN gateway and wired router guides. Monitoring opens dashboard
+statistics. Manual configuration opens the dashboard. Use F2 on the local
+dashboard to reopen the guide. It remembers your current step during this
+session. Select steps with Up/Down, click a row or press Enter to open it.
+On interface steps, Left/Right or a click on the focus row chooses which link
+to highlight in the editor. Selecting a link does not change its owner.
+Use the normal review and commit controls before continuing. Finish editing
+or handling pending changes before returning to setup. Esc returns to the
+task list, then closes the guide.
+
+In Custom mode, select Wi-Fi or WireGuard dependency presets if needed. Enter presets as one
 comma-separated list (`router,wifi-ap`, for example), or `none` to skip dependency checks.
 Presets install prerequisites only. The wizard separately offers to configure
 the built-in DHCP client on a selected Ethernet interface when creating a new

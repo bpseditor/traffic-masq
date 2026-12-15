@@ -50,6 +50,7 @@ mod router_settings;
 mod router_topology;
 mod session;
 mod settings;
+mod setup;
 mod state;
 #[cfg(test)]
 mod test_api;
@@ -274,6 +275,7 @@ struct ViewIdentity {
 }
 
 struct TuiApp {
+    guide: setup::Guide,
     screen: Screen,
     connected_endpoint: Option<String>,
     last_drawn_view: Option<ViewIdentity>,
@@ -306,6 +308,7 @@ struct TuiApp {
 impl Default for TuiApp {
     fn default() -> Self {
         Self {
+            guide: setup::Guide::default(),
             screen: Screen::Dashboard,
             connected_endpoint: None,
             last_drawn_view: None,
@@ -451,6 +454,7 @@ fn prompt_initial_password(
 }
 
 pub async fn run_tui_with_client(client: ApiClient, direct: bool) -> Result<()> {
+    let mut first_setup = false;
     if direct && client.socket_path().is_none() {
         anyhow::bail!("direct mode cannot use an HTTPS server");
     }
@@ -487,6 +491,7 @@ pub async fn run_tui_with_client(client: ApiClient, direct: bool) -> Result<()> 
             println!("First-time setup. Create a shared device password for traffic-masq.");
             let password = prompt_initial_password(|label| rpassword::prompt_password(label))?;
             client.initialize(&password).await?;
+            first_setup = true;
         }
         if client.is_authenticated().await {
             if let Err(error) = session::remember(&client).await {
@@ -510,7 +515,7 @@ pub async fn run_tui_with_client(client: ApiClient, direct: bool) -> Result<()> 
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
-    let result = run_loop(&mut terminal, &client, direct).await;
+    let result = run_loop(&mut terminal, &client, direct, first_setup).await;
 
     drop(terminal_guard);
 
@@ -536,6 +541,7 @@ async fn run_loop(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     client: &ApiClient,
     direct: bool,
+    first_setup: bool,
 ) -> Result<()> {
     let direct_network = if direct {
         RtnetlinkNetworkProvider::connect().ok()
@@ -556,6 +562,7 @@ async fn run_loop(
             }
         }
     }
+    app.guide.open = first_setup;
     let mut has_authenticated = client.is_authenticated().await;
     let mut last_refresh: Option<Instant> = None;
     let mut queued_input: Option<Event> = None;
@@ -1173,6 +1180,20 @@ async fn handle_mouse(app: &mut TuiApp, mouse: MouseEvent, client: &ApiClient, d
         return;
     }
     let point = (mouse.column, mouse.row);
+    if app.guide.open {
+        setup::mouse(app, mouse, client).await;
+        return;
+    }
+    if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
+        && app
+            .ui
+            .setup_button
+            .is_some_and(|rect| layout::point_in_rect(point, rect))
+        && setup::available(app, direct)
+    {
+        app.guide.open = true;
+        return;
+    }
     if confirmation::current(app).is_some() {
         match mouse.kind {
             MouseEventKind::ScrollUp => {
@@ -1568,6 +1589,9 @@ async fn handle_key_event(app: &mut TuiApp, key: KeyEvent, client: &ApiClient, d
         app.should_quit = true;
         return;
     }
+    if app.guide.open && !key.modifiers.is_empty() && key.modifiers != KeyModifiers::SHIFT {
+        return;
+    }
     if key.modifiers == KeyModifiers::CONTROL && app.ui.input_enabled {
         match key.code {
             KeyCode::Char('k') => app.help_open = !app.help_open,
@@ -1657,6 +1681,13 @@ fn render(frame: &mut ratatui::Frame<'_>, app: &mut TuiApp, direct: bool) {
         return;
     }
     app.ui.input_enabled = true;
+    if app.guide.open {
+        if setup::available(app, direct) {
+            setup::render(frame, app);
+            return;
+        }
+        app.guide.open = false;
+    }
     if app.help_open {
         let mut lines = vec![
             Line::from("Ctrl+P/Ctrl+N: previous/next section | Ctrl+C: quit"),
@@ -1841,6 +1872,15 @@ async fn handle_key(app: &mut TuiApp, key: KeyCode, client: &ApiClient, direct: 
             KeyCode::Down => app.message_scroll = app.message_scroll.saturating_add(1),
             _ => {}
         }
+        return;
+    }
+
+    if app.guide.open {
+        setup::key(app, key, client).await;
+        return;
+    }
+    if key == KeyCode::F(2) && setup::available(app, direct) {
+        app.guide.open = true;
         return;
     }
 
