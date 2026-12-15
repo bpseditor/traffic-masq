@@ -24,6 +24,7 @@ use super::{theme, Screen, TuiApp};
 
 mod ap_editor;
 mod ap_profiles;
+pub(super) mod quick;
 pub(crate) use ap_profiles::{
     handle_wifi_ap_profiles_key, render_wifi_ap_profiles, WifiApProfilesView,
 };
@@ -185,6 +186,7 @@ fn move_field<T: Copy + PartialEq>(fields: &[T], field: T, forward: bool) -> T {
 
 #[derive(Clone)]
 pub(crate) struct WifiEditor {
+    quick_uplink: Option<String>,
     concurrent_parent: Option<String>,
     offline_intent: Option<(u64, traffic_masq_protocol::InterfaceConfigView)>,
     pub(crate) interface: String,
@@ -244,6 +246,7 @@ impl WifiEditor {
         );
         let cursor = super::input::grapheme_count(&ssid);
         Self {
+            quick_uplink: None,
             concurrent_parent: None,
             offline_intent: if row.presence == traffic_masq_protocol::InterfacePresence::Missing {
                 row.revision.zip(row.configured.clone())
@@ -278,6 +281,14 @@ impl WifiEditor {
     }
 
     fn fields(&self) -> Vec<WifiField> {
+        if self.quick_uplink.is_some() {
+            return vec![
+                WifiField::Ssid,
+                WifiField::Passphrase,
+                WifiField::CountryCode,
+                WifiField::Apply,
+            ];
+        }
         WIFI_FIELDS
             .iter()
             .copied()

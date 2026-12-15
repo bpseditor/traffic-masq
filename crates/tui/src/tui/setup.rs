@@ -21,7 +21,7 @@ impl Step {
         match self {
             Self::Ethernet => ("Check the wired uplink", "Find the interface with Internet access. An external manager can keep the uplink. Do not release your SSH connection.", Section::Interfaces),
             Self::Wireless => ("Check the Wi-Fi uplink", "Use the connected radio as input. If already online, leave its owner in place. Otherwise check Wi-Fi client support before connecting.", Section::Wifi),
-            Self::AccessPoint => ("Create a Wi-Fi access point", "Use a free AP radio with hostapd. Set country, SSID and password. If you also set a subnet and DHCP here, skip those steps after commit.", Section::Wifi),
+            Self::AccessPoint => ("Create a Wi-Fi access point", "Enter for quick setup. Choose a name, password and country. We suggest a subnet, set up DHCP and prepare sharing after you confirm.", Section::Wifi),
             Self::Lan => ("Set the client-facing address", "Choose the output interface. Release it from its previous owner first. Use a separate subnet such as 192.168.50.1/24 if free. Review and commit.", Section::Interfaces),
             Self::Pool => ("Give clients addresses with DHCP", "Select the output port. Use a pool in its subnet, the router address and working DNS. Avoid existing DHCP servers. Review and commit.", Section::Dhcp),
             Self::Share => ("Share Internet access", "Set Traffic from to the output and Internet through to the uplink. Enable Masquerade. Review the plan and test a client before Commit.", Section::Router),
@@ -77,8 +77,11 @@ pub(super) struct Guide {
     pub open: bool,
     goal: usize,
     step: Option<usize>,
-    uplink: Option<String>,
-    output: Option<String>,
+    pub(super) uplink: Option<String>,
+    pub(super) quick_role: Option<String>,
+    pub(super) role_token: Option<String>,
+    pub(super) quick_pending: Option<(String, String, String)>,
+    pub(super) output: Option<String>,
 }
 
 impl Guide {
@@ -125,7 +128,7 @@ fn choose_link(app: &mut TuiApp, forward: bool) {
     }
 }
 
-fn focus_link(app: &mut TuiApp, name: &str) {
+pub(super) fn focus_link(app: &mut TuiApp, name: &str) {
     if let Some(i) = app
         .dashboard
         .interfaces
@@ -224,6 +227,9 @@ pub(super) async fn key(app: &mut TuiApp, key: KeyCode, client: &ApiClient) {
                 if let Some(name) = target {
                     focus_link(app, &name);
                 }
+                if step == AccessPoint && app.screen == Screen::Wifi {
+                    wifi::quick::start(app, client).await;
+                }
                 if app.screen == Screen::Router && !app.router.recovery_blocks_mutations() {
                     let pane = if step == Share {
                         router::RouterPane::Sharing
@@ -242,6 +248,12 @@ pub(super) async fn key(app: &mut TuiApp, key: KeyCode, client: &ApiClient) {
                 };
             } else {
                 guide.step = Some(0);
+                if goal.steps.contains(&AccessPoint) {
+                    if let Some(input) = wifi::quick::uplink(app, None) {
+                        app.guide.uplink = Some(input);
+                        app.guide.step = Some(1);
+                    }
+                }
             }
         }
         _ => {}

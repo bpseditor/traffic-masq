@@ -217,7 +217,7 @@ pub(crate) fn render_router_pending(frame: &mut ratatui::Frame<'_>, area: Rect, 
             ),
             Line::styled(
                 format!(
-                    "{}[Roll back now] (Esc)",
+                    "{}[Roll back now] (Enter)",
                     if app.confirmation.pending_focus == 1 {
                         "▶ "
                     } else {
@@ -230,7 +230,7 @@ pub(crate) fn render_router_pending(frame: &mut ratatui::Frame<'_>, area: Rect, 
                     .add_modifier(Modifier::BOLD),
             ),
             Line::styled(
-                "Up/Down or PgUp/PgDn scrolls diagnostics",
+                "Tab: choose   Enter: activate   Esc: leave timer running",
                 Style::default().fg(theme::MUTED),
             ),
         ]

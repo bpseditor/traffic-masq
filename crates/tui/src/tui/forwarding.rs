@@ -859,5 +859,57 @@ pub(crate) async fn handle_key(app: &mut TuiApp, key: KeyCode, _client: &ApiClie
     }
 }
 
+pub(super) async fn quick_sharing(
+    app: &mut TuiApp,
+    client: &ApiClient,
+    radio: String,
+    input: String,
+) {
+    if app.router.staged || super::wifi::quick::uplink(app, Some(&input)).is_none() {
+        app.push_message(
+            LogLevel::Warn,
+            "Wi-Fi saved. Verify the uplink and existing draft in Route → Internet sharing.",
+        );
+        return;
+    }
+    app.screen = Screen::Router;
+    super::router::select_pane(app, RouterPane::Sharing);
+    app.router.coordinator_status = None;
+    let Some(mut rules) = load_rules(app, client).await else {
+        return;
+    };
+    if app.router.coordinator_status != Some(traffic_masq_protocol::CoordinatorStatus::Idle)
+        || app.router.recovery_blocks_mutations()
+        || app.router.error.is_some()
+        || app.router_ui.router_pending.is_some()
+        || rules.iter().any(|rule| rule.from == radio)
+    {
+        app.push_message(
+            LogLevel::Warn,
+            "Wi-Fi saved. Check router status and existing sharing rules before continuing.",
+        );
+        return;
+    }
+    rules.push(ForwardingConfig {
+        from: radio,
+        to: input,
+        masquerade: true,
+        source_subnet: None,
+    });
+    if let Err(reason) = validate_forwarding(&rules) {
+        app.push_message(
+            LogLevel::Warn,
+            format!("Wi-Fi saved. Check sharing: {reason}"),
+        );
+        return;
+    }
+    stage(app, rules);
+    app.push_message(
+        LogLevel::Info,
+        "2/2 · Wi-Fi saved. Review Internet sharing, apply, test a client, then Commit.",
+    );
+    super::router::open_router_plan(app, client).await;
+}
+
 #[cfg(test)]
 mod tests;
