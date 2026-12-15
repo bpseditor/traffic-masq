@@ -56,6 +56,9 @@ use std::net::Ipv4Addr;
 use ipnet::Ipv4Net;
 use serde::{Deserialize, Serialize};
 
+/// Minimum number of Unicode scalar values in a new device password.
+pub const MINIMUM_PASSWORD_CHARACTERS: usize = 12;
+
 /// Optional native rs-wgobfs transport for an imported WireGuard profile.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]

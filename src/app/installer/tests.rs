@@ -301,3 +301,11 @@ fn preset_selection_accepts_lists_deduplicates_and_rejects_mistakes() {
     assert!(parse_dependency_presets("router,").is_err());
     assert!(parse_dependency_presets("none,router").is_err());
 }
+
+#[test]
+fn preset_prompt_and_plan_show_an_explicit_choice_even_when_empty() {
+    for input in ["none", "router", "router, wifi-ap"] {
+        let presets = parse_dependency_presets(input).unwrap();
+        assert_eq!(preset_names(presets.into_iter()), input);
+    }
+}

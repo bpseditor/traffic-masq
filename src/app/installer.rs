@@ -348,18 +348,7 @@ async fn interactive_choices(
     }
 
     println!("\nDependency presets select checks and packages only; they do not enable network features.");
-    let defaults = args
-        .dependency_presets
-        .iter()
-        .map(|preset| {
-            preset
-                .to_possible_value()
-                .expect("dependency preset")
-                .get_name()
-                .to_owned()
-        })
-        .collect::<Vec<_>>()
-        .join(",");
+    let defaults = preset_names(args.dependency_presets.iter().copied());
     println!("Available: router, wifi-ap, wifi-client, wireguard; enter 'none' for no dependency checks.");
     loop {
         let answer = prompt(&format!("Dependency presets [{defaults}]: "))?;
@@ -441,16 +430,18 @@ async fn interactive_choices(
         args.defer_password = true;
         return Ok(None);
     }
+    let label =
+        format!("New device password (at least {MINIMUM_PASSWORD_CHARACTERS} characters): ");
     loop {
-        let first = zeroize::Zeroizing::new(rpassword::prompt_password("New device password: ")?);
+        let first = zeroize::Zeroizing::new(rpassword::prompt_password(&label)?);
+        if let Err(error) = validate_password(&first) {
+            println!("{error}. Try again.");
+            continue;
+        }
         let second =
             zeroize::Zeroizing::new(rpassword::prompt_password("Repeat device password: ")?);
         if first != second {
             println!("Passwords do not match; try again.");
-            continue;
-        }
-        if let Err(error) = validate_password(&first) {
-            println!("{error}; try again.");
             continue;
         }
         return Ok(Some(first));
@@ -977,11 +968,7 @@ fn print_plan(plan: &InstallPlan) {
     );
     println!(
         "  Dependency presets: {}",
-        plan.presets
-            .iter()
-            .map(|p| p.to_possible_value().unwrap().get_name().to_string())
-            .collect::<Vec<_>>()
-            .join(", ")
+        preset_names(plan.presets.iter().copied())
     );
     println!(
         "  Missing dependencies: {}",
@@ -1100,16 +1087,9 @@ async fn apply_plan_inner(plan: &mut InstallPlan, completed: &mut Vec<&'static s
     plan.init.activate_runit(&store)?;
     println!("Installation completed.");
     if let Some(user) = &plan.user {
-        println!("{user} was added to {ACCESS_GROUP}. Sign out and back in before running the TUI; the current shell does not acquire the new group automatically.");
+        println!("{user} was added to {ACCESS_GROUP}. Sign out and back in before using the TUI without sudo.");
     }
-    if !plan.auth_initialized && plan.password.is_none() {
-        println!("Device password setup was deferred. While stopped, run: sudo {} --config {} auth set-password", shell_path(&plan.daemon_destination), shell_path(&plan.config_path));
-        println!(
-            "Or start the daemon and initialize through: sudo {} --socket {}",
-            shell_path(&plan.tui_destination),
-            shell_path(&plan.config.runtime.socket_path)
-        );
-    }
+    let needs_password = !plan.auth_initialized && plan.password.is_none();
     if plan.start {
         let _startup_attempt = service::acquire_startup_attempt(&plan.config)?;
         let report_preparation_error = service::clear_startup_recovery_report(&plan.config)
@@ -1150,9 +1130,14 @@ async fn apply_plan_inner(plan: &mut InstallPlan, completed: &mut Vec<&'static s
             shell_path(&plan.config_path)
         );
     }
+    let next_step = if needs_password {
+        "Set the device password in the local TUI"
+    } else {
+        "Open the TUI"
+    };
     println!(
-        "Open the TUI: {}{} --socket {}",
-        if !plan.auth_initialized && plan.password.is_none() || plan.user.is_none() {
+        "{next_step}: {}{} --socket {}",
+        if needs_password || plan.user.is_none() {
             "sudo "
         } else {
             ""
@@ -1185,6 +1170,22 @@ async fn print_network_preflight(interfaces: &[String]) {
     let report = traffic_masq_host_observation::scan_conflicts(interfaces).await;
     println!("\n{}", report.render());
     println!("Installation can proceed; these findings require review before network configuration. The installer does not release interfaces or stop foreign services.\n");
+}
+
+fn preset_names(presets: impl Iterator<Item = DependencyPreset>) -> String {
+    let names = presets
+        .map(|p| {
+            p.to_possible_value()
+                .expect("dependency preset")
+                .get_name()
+                .to_owned()
+        })
+        .collect::<Vec<_>>();
+    if names.is_empty() {
+        "none".into()
+    } else {
+        names.join(", ")
+    }
 }
 
 fn parse_dependency_presets(input: &str) -> Result<Vec<DependencyPreset>> {
