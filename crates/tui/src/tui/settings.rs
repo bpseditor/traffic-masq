@@ -296,30 +296,25 @@ pub(crate) fn render_settings(frame: &mut ratatui::Frame<'_>, area: Rect, app: &
 
     lines.push(Line::from(""));
 
-    button_rows.push((lines.len() as u16, SECURITY_RESET_LABEL, 1));
-    lines.push(row(
-        SECURITY_RESET_LABEL.to_string(),
-        SettingsField::Reset,
-        Style::default().fg(theme::ACCENT),
-    ));
-
-    button_rows.push((lines.len() as u16, SECURITY_SAVE_LABEL, 2));
-    lines.push(row(
-        SECURITY_SAVE_LABEL.to_string(),
-        SettingsField::Save,
-        Style::default().fg(theme::ACCENT),
-    ));
-
-    button_rows.push((lines.len() as u16, SECURITY_RELOAD_LABEL, 3));
-    lines.push(row(
-        SECURITY_RELOAD_LABEL.to_string(),
-        SettingsField::Reload,
-        Style::default().fg(theme::ACCENT),
-    ));
-
     let block = panel("Settings");
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    let bar = super::layout::ActionBar::mapped(
+        inner.width,
+        [
+            (1, SECURITY_RESET_LABEL),
+            (2, SECURITY_SAVE_LABEL),
+            (3, SECURITY_RELOAD_LABEL),
+        ],
+    );
+    let [inner, controls] = bar.split(inner);
+    let selected = match editor.field {
+        SettingsField::Reset => Some(1),
+        SettingsField::Save => Some(2),
+        SettingsField::Reload => Some(3),
+        _ => None,
+    };
+    bar.render(frame, controls, &mut app.ui, selected, &[1]);
     let offset = super::layout::focused_lines_offset(&lines, inner.height) as u16;
     for (row_index, label, slot) in button_rows {
         if row_index < offset || row_index - offset >= inner.height {

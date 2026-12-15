@@ -204,9 +204,8 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
         "MAC address           DHCP IPv4 / lease remaining",
     ));
     let header = lines.len() as u16;
-    let available = inner
-        .height
-        .saturating_sub(header + ACTIONS.len() as u16 + 1);
+    let bar = super::layout::ActionBar::new(inner.width, ACTIONS.iter().map(|(_, label)| *label));
+    let available = inner.height.saturating_sub(header + bar.height() + 1);
     let visible = (available / 2).max(1) as usize;
     view.scroll = view.scroll.min(view.selected);
     if view.selected >= view.scroll + visible {
@@ -264,19 +263,8 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
         Paragraph::new(lines),
         Rect::new(inner.x, inner.y, inner.width, header + available),
     );
-    let action_y = inner.y + inner.height.saturating_sub(ACTIONS.len() as u16);
-    for (index, (focus, label)) in ACTIONS.iter().enumerate() {
-        let rect = Rect::new(inner.x, action_y + index as u16, inner.width, 1);
-        frame.render_widget(
-            Paragraph::new(format!(
-                "{} {label}",
-                if view.focus == *focus { "▶" } else { " " }
-            ))
-            .style(Style::default().fg(theme::ACCENT)),
-            rect,
-        );
-        app.ui.buttons.push((rect, index));
-    }
+    let selected = ACTIONS.iter().position(|(focus, _)| view.focus == *focus);
+    bar.render(frame, inner, &mut app.ui, selected, &[1]);
 }
 
 pub(crate) async fn handle_key(app: &mut TuiApp, key: KeyCode, client: &ApiClient) {

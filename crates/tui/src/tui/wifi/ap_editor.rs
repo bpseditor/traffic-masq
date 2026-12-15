@@ -232,11 +232,16 @@ pub(crate) fn render_wifi_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app
         ),
     ];
     let fields = editor.fields();
+    let mut action = None;
     for (field, label, value) in values {
         if !fields.contains(&field) {
             continue;
         }
         let active = editor.field == field;
+        if matches!(field, WifiField::Apply | WifiField::SaveProfile) {
+            action = Some((value, active));
+            continue;
+        }
         let style = selected_style(active);
         let prefix = format!("{}{label:<14}", if active { "▶ " } else { "  " });
         let mut spans = vec![Span::styled(prefix, style)];
@@ -276,24 +281,20 @@ pub(crate) fn render_wifi_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app
     ));
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    let inner = if let Some((label, active)) = action {
+        let bar = layout::ActionBar::new(inner.width, [label.as_str()]);
+        let [body, controls] = bar.split(inner);
+        bar.render(frame, controls, &mut app.ui, active.then_some(0), &[]);
+        body
+    } else {
+        inner
+    };
     let body_height = inner.height.saturating_sub(3);
-    let offset = layout::focused_lines_offset(&lines, body_height);
-    if let Some(index) = fields
-        .iter()
-        .position(|field| matches!(field, WifiField::Apply | WifiField::SaveProfile))
-        .map(|index| {
-            index
-                + usize::from(!editor.profile_mode)
-                + usize::from(editor.concurrent_parent.is_some())
-        })
-    {
-        if index >= offset && index < offset + body_height as usize {
-            app.ui.buttons.push((
-                Rect::new(inner.x, inner.y + (index - offset) as u16, inner.width, 1),
-                0,
-            ));
-        }
-    }
+    let offset = if matches!(editor.field, WifiField::Apply | WifiField::SaveProfile) {
+        lines.len().saturating_sub(body_height as usize)
+    } else {
+        layout::focused_lines_offset(&lines, body_height)
+    };
     frame.render_widget(
         Paragraph::new(lines.into_iter().skip(offset).collect::<Vec<_>>()),
         Rect::new(inner.x, inner.y, inner.width, body_height),

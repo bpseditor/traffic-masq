@@ -346,7 +346,7 @@ fn sharing_notices(app: &TuiApp) -> Vec<Line<'static>> {
         ));
     }
     lines.push(Line::styled(
-        "d: Diagnose (includes router ICMP probe); table shows device presence, not Internet access",
+        "d: Diagnose (router ICMP probe). Device presence does not verify Internet.",
         Style::default().fg(theme::MUTED),
     ));
     lines
@@ -452,9 +452,7 @@ pub(crate) fn render_list(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut 
             .height(row_height)
             .style(
                 if index == app.router.selected_connection && !app.router.sharing_actions_focused {
-                    Style::default()
-                        .fg(theme::SELECTED_FG)
-                        .bg(theme::SELECTED_BG)
+                    super::layout::selected_row()
                 } else {
                     Style::default()
                 },
@@ -499,29 +497,17 @@ pub(crate) fn render_list(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut 
     let block = panel("Sharing actions");
     let inner = block.inner(chunks[2]);
     frame.render_widget(block, chunks[2]);
-    let mut x = inner.x;
-    let mut y = inner.y;
-    for (index, label) in ACTIONS.into_iter().enumerate() {
-        if x + label.len() as u16 > inner.right() {
-            x = inner.x;
-            y += 1;
-        }
-        let rect = Rect::new(x, y, label.len() as u16, 1);
-        frame.render_widget(
-            Paragraph::new(label).style(
-                if app.router.sharing_actions_focused && app.router.sharing_action == index {
-                    Style::default()
-                        .fg(theme::SELECTED_FG)
-                        .bg(theme::SELECTED_BG)
-                } else {
-                    Style::default().fg(theme::ACCENT)
-                },
-            ),
-            rect,
-        );
-        app.ui.buttons.push((rect, index));
-        x += rect.width + 1;
-    }
+    let selected = app
+        .router
+        .sharing_actions_focused
+        .then_some(app.router.sharing_action);
+    super::layout::ActionBar::new(inner.width, ACTIONS).render(
+        frame,
+        inner,
+        &mut app.ui,
+        selected,
+        &[2],
+    );
 }
 
 pub(crate) async fn handle_list_key(app: &mut TuiApp, key: KeyCode, client: &ApiClient) {
@@ -670,10 +656,13 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
     } else {
         "Add sharing connection"
     });
-    let inner = block.inner(area);
+    let bar = super::layout::ActionBar::new(block.inner(area).width, ["Save connection"]);
+    let [inner, controls] = bar.split(block.inner(area));
+    frame.render_widget(block, area);
+
     let mut lines = vec![];
     let mut focus_row = 0;
-    let mut save_row = 0;
+
     for field in editor.fields() {
         let selected = editor.field == field;
         let style = if editor.error_field == Some(field) {
@@ -714,13 +703,10 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
                     &editor.source
                 }
             ),
-            Field::Save => "[Save connection]".into(),
+            Field::Save => continue,
         };
         if selected {
             focus_row = lines.len();
-        }
-        if field == Field::Save {
-            save_row = lines.len();
         }
         let mut row = Vec::new();
         if field == Field::Source && selected {
@@ -770,22 +756,13 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
         } else {
             focus_row.saturating_sub(inner.height.saturating_sub(3) as usize)
         };
-    if save_row >= offset && save_row < offset + inner.height as usize {
-        app.ui.buttons.push((
-            Rect::new(
-                inner.x,
-                inner.y + (save_row - offset) as u16,
-                19.min(inner.width),
-                1,
-            ),
-            0,
-        ));
-    }
-    frame.render_widget(
-        Paragraph::new(lines)
-            .scroll((offset as u16, 0))
-            .block(block),
-        area,
+    frame.render_widget(Paragraph::new(lines).scroll((offset as u16, 0)), inner);
+    bar.render(
+        frame,
+        controls,
+        &mut app.ui,
+        (editor.field == Field::Save).then_some(0),
+        &[],
     );
 }
 
