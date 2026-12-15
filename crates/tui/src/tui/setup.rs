@@ -178,9 +178,8 @@ pub(super) async fn key(app: &mut TuiApp, key: KeyCode, client: &ApiClient) {
         return;
     }
     let guide = &mut app.guide;
-    let goal = &GOALS[guide.goal];
     let (selected, count) = match &mut guide.step {
-        Some(step) => (step, goal.steps.len()),
+        Some(step) => (step, GOALS[guide.goal].steps.len()),
         None => (&mut guide.goal, GOALS.len()),
     };
     let key = if let KeyCode::Char(number @ '1'..='9') = key {
@@ -205,6 +204,7 @@ pub(super) async fn key(app: &mut TuiApp, key: KeyCode, client: &ApiClient) {
         }
         KeyCode::Esc | KeyCode::F(2) => guide.open = false,
         KeyCode::Enter => {
+            let goal = &GOALS[guide.goal];
             if let Some(i) = guide.step {
                 let step = goal.steps[i];
                 let target = guide.target().cloned().flatten();
@@ -558,6 +558,18 @@ mod tests {
         assert_eq!(
             app.dashboard_ui.dashboard_pane,
             dashboard::DashboardPane::Statistics
+        );
+
+        for k in [KeyCode::F(2), KeyCode::Char('3')] {
+            handle_key(&mut app, k, &client, false).await;
+        }
+        assert!(draw(&mut app, 80, false).contains("Add a WireGuard profile"));
+        handle_key(&mut app, KeyCode::Esc, &client, false).await;
+        handle_key(&mut app, KeyCode::Char('6'), &client, false).await;
+        assert!(!app.guide.open);
+        assert_eq!(
+            app.dashboard_ui.dashboard_pane,
+            dashboard::DashboardPane::Traffic
         );
     }
 
