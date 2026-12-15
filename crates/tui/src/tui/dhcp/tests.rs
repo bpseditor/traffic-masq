@@ -534,3 +534,50 @@ async fn lease_end_scroll_fills_the_page_and_filtering_clamps_it() {
     assert!(text.contains("Showing 1/30"));
     assert!(text.contains("10.0.0.30"));
 }
+
+#[test]
+fn editor_keeps_fields_aligned_and_separates_disable_at_minimum_size() {
+    for width in [80, 120] {
+        for offline in [false, true] {
+            let mut app = TuiApp::default();
+            app.dhcp_ui.dhcp_editor = Some(DhcpEditor {
+                interface: "usb0".into(),
+                offline_intent: offline.then(|| {
+                    (
+                        1,
+                        serde_json::from_value(serde_json::json!({"role":"output","managed":true}))
+                            .unwrap(),
+                    )
+                }),
+                field: DhcpField::Save,
+                pool_start: "192.168.50.10".into(),
+                pool_end: "192.168.50.99".into(),
+                router: "192.168.50.1".into(),
+                dns_servers: "1.1.1.1".into(),
+                lease_seconds: "86400".into(),
+                cursor: 0,
+            });
+            let mut term =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 17)).unwrap();
+            term.draw(|frame| render_dhcp_editor(frame, frame.area(), &mut app))
+                .unwrap();
+            let buf = term.backend().buffer();
+            let lines: Vec<String> = (0..17)
+                .map(|y| (0..width).map(|x| buf[(x, y)].symbol()).collect())
+                .collect();
+            let column = |value: &str| lines.iter().find_map(|line| line.find(value)).unwrap();
+            for value in ["192.168.50.99", "1.1.1.1", "86400"] {
+                assert_eq!(column("192.168.50.10"), column(value));
+            }
+            assert_eq!(app.ui.buttons.len(), 3);
+            let mut previous = 0;
+            for (index, (rect, slot)) in app.ui.buttons.iter().enumerate() {
+                assert_eq!(index, *slot);
+                assert!(rect.x > previous && rect.right() < width);
+                assert_eq!(buf[(rect.x, rect.y)].symbol(), "[");
+                assert_eq!(buf[(rect.right() - 1, rect.y)].symbol(), "]");
+                previous = rect.right();
+            }
+        }
+    }
+}
