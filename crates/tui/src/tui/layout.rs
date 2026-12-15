@@ -451,7 +451,8 @@ pub(crate) fn screen_help_pairs(screen: Screen) -> Vec<(&'static str, &'static s
         ],
         Screen::DhcpInterfaceList => vec![
             ("↑/↓", "move"),
-            ("Enter", "DHCP server"),
+            ("Enter", "edit"),
+            ("l", "leases"),
             ("i", "edit port"),
             ("←/→", "section"),
             ("Esc", "back"),
