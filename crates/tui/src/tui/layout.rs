@@ -75,6 +75,7 @@ pub(crate) fn focused_lines_offset(lines: &[Line<'_>], height: u16) -> usize {
 #[derive(Debug, Default, Clone)]
 pub(crate) struct UiLayout {
     pub(crate) input_enabled: bool,
+    pub(crate) setup_button: Option<Rect>,
     pub(crate) dialog_max_scroll: u16,
     pub(crate) content_area: Option<Rect>,
     pub(crate) tabs: Vec<(Rect, Section)>,
@@ -167,6 +168,16 @@ pub(crate) fn render_header(
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
+    if super::setup::available(app, direct) {
+        let label = " F2 Setup ";
+        let width = label.len() as u16;
+        let rect = Rect::new(area.right() - width - 2, area.y, width, 1);
+        frame.render_widget(
+            Paragraph::new(label).style(Style::default().fg(theme::ACCENT)),
+            rect,
+        );
+        app.ui.setup_button = Some(rect);
+    }
     let sections = active_sections(app.show_dhcp_client);
     let segments = Layout::default()
         .direction(Direction::Horizontal)

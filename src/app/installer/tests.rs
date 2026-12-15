@@ -309,3 +309,24 @@ fn preset_prompt_and_plan_show_an_explicit_choice_even_when_empty() {
         assert_eq!(preset_names(presets.into_iter()), input);
     }
 }
+
+#[test]
+fn quick_install_is_only_offered_for_standard_interactive_setup() {
+    let path = Path::new(DEFAULT_CONFIG_PATH);
+    let args = TestCli::try_parse_from(["test"]).unwrap().install;
+    assert!(offer_quick_install(&args, path));
+    assert!(!offer_quick_install(&args, Path::new("/tmp/other.toml")));
+    for flags in [
+        vec!["--non-interactive"],
+        vec!["--skip-user-access"],
+        vec!["--user", "alice"],
+        vec!["--defer-password"],
+        vec!["--dhcp-client", "eth0"],
+        vec!["--prefix", "/opt"],
+        vec!["--init-system", "none"],
+        vec!["--dependency-presets", "wifi-ap"],
+    ] {
+        let cli = TestCli::try_parse_from(std::iter::once("test").chain(flags)).unwrap();
+        assert!(!offer_quick_install(&cli.install, path));
+    }
+}
