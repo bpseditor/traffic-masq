@@ -426,6 +426,30 @@ pub async fn run_tui(socket_path: PathBuf, direct: bool) -> Result<()> {
     run_tui_with_client(ApiClient::new(socket_path), direct).await
 }
 
+fn prompt_initial_password(
+    mut read: impl FnMut(&str) -> io::Result<String>,
+) -> Result<Zeroizing<String>> {
+    use traffic_masq_protocol::MINIMUM_PASSWORD_CHARACTERS;
+    let label = format!(
+        "New device password (at least {MINIMUM_PASSWORD_CHARACTERS} characters, blank to cancel): "
+    );
+    loop {
+        let password = Zeroizing::new(read(&label)?);
+        if password.is_empty() {
+            anyhow::bail!("Password setup cancelled.");
+        }
+        if password.chars().count() < MINIMUM_PASSWORD_CHARACTERS {
+            eprintln!("Password too short. Try again.");
+            continue;
+        }
+        let repeated = Zeroizing::new(read("Repeat device password: ")?);
+        if password == repeated {
+            return Ok(password);
+        }
+        eprintln!("Passwords do not match. Try again.");
+    }
+}
+
 pub async fn run_tui_with_client(client: ApiClient, direct: bool) -> Result<()> {
     if direct && client.socket_path().is_none() {
         anyhow::bail!("direct mode cannot use an HTTPS server");
@@ -434,7 +458,11 @@ pub async fn run_tui_with_client(client: ApiClient, direct: bool) -> Result<()> 
         client
             .request(&Request::Ping)
             .await
-            .context("traffic-masqd is unavailable")?;
+            .context(if client.socket_path().is_some() {
+                "Cannot reach the local daemon. Check traffic-masqd status and socket access. For read-only inspection, run traffic-masq --direct."
+            } else {
+                "traffic-masqd is unavailable"
+            })?;
         if client.auth_initialized().await? {
             match session::SessionStore::for_client(&client) {
                 Ok(store) => {
@@ -454,23 +482,11 @@ pub async fn run_tui_with_client(client: ApiClient, direct: bool) -> Result<()> 
                 );
             }
             if !nix::unistd::Uid::effective().is_root() {
-                anyhow::bail!("Initial password setup requires root. Run sudo traffic-masqd auth set-password while the daemon is stopped, then restart it and run this TUI as your authorized user.");
+                anyhow::bail!("First-time setup requires root. Leave the daemon running and open the local client with sudo traffic-masq. If you specified --socket, use the same path. After setup, sign in as your regular user.");
             }
-            println!(
-                "First-time setup: run this TUI as root to initialize the shared device password."
-            );
-            let mut password = Zeroizing::new(rpassword::prompt_password("New device password: ")?);
-            let mut repeated =
-                Zeroizing::new(rpassword::prompt_password("Repeat device password: ")?);
-            if password != repeated {
-                password.zeroize();
-                repeated.zeroize();
-                anyhow::bail!("passwords do not match");
-            }
-            let initialize_result = client.initialize(&password).await;
-            password.zeroize();
-            repeated.zeroize();
-            initialize_result?;
+            println!("First-time setup. Create a shared device password for traffic-masq.");
+            let password = prompt_initial_password(|label| rpassword::prompt_password(label))?;
+            client.initialize(&password).await?;
         }
         if client.is_authenticated().await {
             if let Err(error) = session::remember(&client).await {
@@ -933,6 +949,33 @@ fn render_operation_snapshot(
     (!cancellable).then_some(banner.intersection(area))
 }
 
+fn render_sign_in(
+    frame: &mut ratatui::Frame<'_>,
+    endpoint: &str,
+    message: &str,
+    password_length: usize,
+    cursor: usize,
+) {
+    let mut field = vec![Span::raw("Device password: ")];
+    field.extend(input::render_masked_with_cursor(
+        password_length,
+        cursor,
+        true,
+        '*',
+        Style::default(),
+    ));
+    let mut lines = vec![Line::from(format!("Server: {endpoint}"))];
+    lines.extend(message.lines().map(Line::from));
+    lines.push(Line::from(field));
+    lines.push(Line::from("Enter: sign in   Esc: exit"));
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(ratatui::widgets::Wrap { trim: true })
+            .block(layout::panel("traffic-masq · Sign in")),
+        frame.area(),
+    );
+}
+
 /// Run the authentication flow after session loss and restore access to protected screens.
 async fn reauthenticate(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
@@ -943,33 +986,21 @@ async fn reauthenticate(
     terminal.clear()?;
     let mut password = zeroize::Zeroizing::new(String::new());
     let mut cursor = 0;
+    let endpoint = client.endpoint_label();
     let mut message = if initial {
-        "Enter device password; Enter: sign in; Esc: exit."
+        String::new()
     } else {
-        "Session expired or revoked. Enter device password; Esc: exit. Drafts are preserved; rollback deadlines continue."
-    }.to_string();
+        "Session expired or revoked. Drafts are preserved. Rollback deadlines continue.".to_owned()
+    };
     loop {
         let snapshot = terminal
             .draw(|frame| {
-                let mut spans = vec![Span::styled(
-                    format!(
-                        "Server: {}\n{message}\n\nDevice password: ",
-                        client.endpoint_label()
-                    ),
-                    Style::default(),
-                )];
-                spans.extend(input::render_masked_with_cursor(
+                render_sign_in(
+                    frame,
+                    &endpoint,
+                    &message,
                     input::grapheme_count(password.as_str()),
                     cursor,
-                    true,
-                    '*',
-                    Style::default(),
-                ));
-                frame.render_widget(
-                    Paragraph::new(Line::from(spans))
-                        .wrap(ratatui::widgets::Wrap { trim: true })
-                        .block(layout::panel("traffic-masq · Sign in")),
-                    frame.area(),
                 );
             })?
             .buffer
@@ -1010,7 +1041,7 @@ async fn reauthenticate(
                         }
                         match result.context("authentication operation did not finish")? {
                             Ok(_) => return Ok(true),
-                            Err(error) => message = format!("{error}. Try again; Esc: exit."),
+                            Err(error) => message = format!("{error}. Try again."),
                         }
                     }
                     other => {
@@ -1617,7 +1648,8 @@ fn render(frame: &mut ratatui::Frame<'_>, app: &mut TuiApp, direct: bool) {
             return;
         }
         frame.render_widget(
-            Paragraph::new("Terminal too small — resize to at least 80x24. Q: exit. Pending changes keep their original rollback deadlines.")
+            Paragraph::new("Resize to at least 80x24. Q: exit.")
+                .wrap(ratatui::widgets::Wrap { trim: true })
                 .alignment(Alignment::Center)
                 .style(Style::default().fg(theme::WARN)),
             area,

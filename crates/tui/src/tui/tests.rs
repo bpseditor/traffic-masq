@@ -1508,3 +1508,79 @@ fn applying_cancel_accepts_escape_and_only_the_visible_status_mouse_target() {
         }
     }
 }
+
+#[test]
+fn first_setup_retries_short_and_mismatched_passwords_without_restarting() {
+    let valid = "ю".repeat(traffic_masq_protocol::MINIMUM_PASSWORD_CHARACTERS);
+    let mut answers = ["short", &valid, "different", &valid, &valid].into_iter();
+    let mut prompts = Vec::new();
+    let result = prompt_initial_password(|label| {
+        prompts.push(label.to_owned());
+        Ok(answers.next().unwrap().to_owned())
+    })
+    .unwrap();
+    assert_eq!(result.as_str(), valid);
+    assert!(prompts[0].contains("12 characters"));
+    assert_eq!(prompts[0], prompts[1]);
+    assert!(prompts[2].starts_with("Repeat"));
+    assert_eq!(prompts[0], prompts[3]);
+    assert_eq!(prompts[2], prompts[4]);
+}
+
+#[test]
+fn first_setup_stops_on_cancel_or_input_failure() {
+    assert!(prompt_initial_password(|_| Ok(String::new())).is_err());
+    let mut answers = [
+        Ok("long enough password".to_owned()),
+        Err(io::ErrorKind::UnexpectedEof.into()),
+    ]
+    .into_iter();
+    let error = prompt_initial_password(|_| answers.next().unwrap()).unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<io::Error>().unwrap().kind(),
+        io::ErrorKind::UnexpectedEof
+    );
+}
+
+#[test]
+fn narrow_first_launch_keeps_resize_and_exit_instructions_visible() {
+    let mut app = TuiApp::default();
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(26, 10)).unwrap();
+    terminal
+        .draw(|frame| render(frame, &mut app, true))
+        .unwrap();
+    let text: String = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(text.contains("80x24"));
+    assert!(text.contains("Q: exit"));
+    assert!(!text.contains("Pending"));
+}
+
+#[test]
+fn sign_in_separates_endpoint_feedback_masked_input_and_keys() {
+    for (width, feedback) in [(80, ""), (40, "Try again.")] {
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(width, 10)).unwrap();
+        terminal
+            .draw(|frame| render_sign_in(frame, "/run/test.sock", feedback, 3, 3))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let rows: Vec<String> = buffer
+            .content
+            .chunks(width as usize)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+            .collect();
+        let field = if feedback.is_empty() { 2 } else { 3 };
+        assert!(rows[1].contains("Server: /run/test.sock"));
+        if !feedback.is_empty() {
+            assert!(rows[2].contains(feedback));
+        }
+        assert!(rows[field].contains("Device password: ***"));
+        assert!(rows[field + 1].contains("Enter: sign in"));
+        assert!(rows[field + 1].contains("Esc: exit"));
+    }
+}

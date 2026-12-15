@@ -103,8 +103,9 @@ sudo /usr/local/sbin/traffic-masqd status
 sudo /usr/local/bin/traffic-masq
 ```
 
-Set the device password on this first launch. Initial password setup requires
-a local root client; there is no default password.
+If you deferred password setup during installation, choose a device password
+of at least 12 characters on this first launch. Keep the daemon running and
+use the local client as root for this step. There is no default password.
 
 If the installer granted your user socket access, sign out and back in before
 running `traffic-masq` without sudo. The client will still ask for the device

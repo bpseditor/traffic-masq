@@ -175,15 +175,21 @@ routing dependencies, install missing packages, start the daemon and enable
 boot autostart. Advanced settings and password setup are deferred. Review the
 plan at the final prompt before applying it.
 
-Set the password afterward with `sudo /usr/local/bin/traffic-masq`. Initial setup
-requires a local root client; there is no default password. Select Wi-Fi or
-WireGuard dependency presets if needed. Enter presets as one comma-separated
-list (`router,wifi-ap`, for example), or `none` to skip dependency checks.
+If you deferred setup, leave the daemon running and open the local client with
+`sudo /usr/local/bin/traffic-masq`. Choose a device password of at least 12
+characters. Leave the new password blank to cancel and resume later. There is
+no default password.
+
+Select Wi-Fi or WireGuard dependency presets if needed. Enter presets as one
+comma-separated list (`router,wifi-ap`, for example), or `none` to skip dependency checks.
 Presets install prerequisites only. The wizard separately offers to configure
 the built-in DHCP client on a selected Ethernet interface when creating a new
 configuration.
 
-For unattended installation, specify user access and password setup:
+For unattended installation, specify user access and password setup. On Debian,
+install `hostapd` before running the Wi-Fi AP example below. If a selected
+Wi-Fi package is missing, the installer refuses `--install-deps` with apt
+because package hooks can start competing services.
 
 ```sh
 sudo ./traffic-masqd install --non-interactive --user alex \
