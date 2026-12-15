@@ -27,6 +27,7 @@ enum Field {
     Advanced,
     Source,
     Save,
+    Review,
 }
 
 #[derive(Debug, Clone)]
@@ -46,12 +47,16 @@ pub(crate) struct ForwardingEditor {
 }
 
 impl ForwardingEditor {
+    pub(super) fn editing_source(&self) -> bool {
+        self.field == Field::Source
+    }
+
     fn fields(&self) -> Vec<Field> {
         let mut fields = vec![Field::From, Field::To, Field::Masquerade, Field::Advanced];
         if self.advanced {
             fields.push(Field::Source);
         }
-        fields.push(Field::Save);
+        fields.extend([Field::Save, Field::Review]);
         fields
     }
 
@@ -298,7 +303,7 @@ fn sharing_notices(app: &TuiApp) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     if app.router.staged {
         lines.push(Line::styled(
-            "Draft — not applied. Review / Apply to continue",
+            "Draft — not applied. Press v to review all router changes.",
             Style::default().fg(theme::WARN),
         ));
     }
@@ -487,7 +492,7 @@ pub(crate) fn render_list(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut 
     if rules_slice.is_empty() {
         frame.render_widget(
             Paragraph::new(if rules.is_some() {
-                "No connections. Choose Add."
+                "No connections. Press Enter to share Internet between two interfaces."
             } else {
                 "Unavailable data — refresh before editing"
             }),
@@ -511,7 +516,8 @@ pub(crate) fn render_list(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut 
 }
 
 pub(crate) async fn handle_list_key(app: &mut TuiApp, key: KeyCode, client: &ApiClient) {
-    let len = displayed_rules(&app.router).map_or(0, |rules| rules.len());
+    let rules = displayed_rules(&app.router);
+    let len = rules.as_ref().map_or(0, Vec::len);
     match key {
         KeyCode::Esc => {
             if app.router.sharing_actions_focused {
@@ -523,6 +529,7 @@ pub(crate) async fn handle_list_key(app: &mut TuiApp, key: KeyCode, client: &Api
         KeyCode::Tab | KeyCode::BackTab => {
             app.router.sharing_actions_focused = !app.router.sharing_actions_focused
         }
+        KeyCode::Char('v') => super::router::open_router_plan(app, client).await,
         KeyCode::Char('a') => open(app, client, false, None).await,
         KeyCode::Char('d') => diagnose(app, client).await,
         KeyCode::Char('i') => open_saved_device(app, client).await,
@@ -543,8 +550,8 @@ pub(crate) async fn handle_list_key(app: &mut TuiApp, key: KeyCode, client: &Api
         }
         KeyCode::Enter | KeyCode::Char(' ') => {
             if !app.router.sharing_actions_focused {
-                if len > 0 {
-                    open(app, client, true, None).await;
+                if rules.is_some() {
+                    open(app, client, len > 0, None).await;
                 }
                 return;
             }
@@ -656,11 +663,40 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
     } else {
         "Add sharing connection"
     });
-    let bar = super::layout::ActionBar::new(block.inner(area).width, ["Save connection"]);
+    let review_label = if editor.field == Field::Source {
+        "Review all changes"
+    } else {
+        "Review all changes (v)"
+    };
+    let bar =
+        super::layout::ActionBar::new(block.inner(area).width, ["Save to draft", review_label]);
     let [inner, controls] = bar.split(block.inner(area));
     frame.render_widget(block, area);
 
-    let mut lines = vec![];
+    let mut lines = wrap_lines(
+        vec![
+            Line::styled(
+                format!(
+                    "{} → {}   NAT {}   Source: {}",
+                    editor.interfaces[editor.from],
+                    editor.interfaces[editor.to],
+                    if editor.masquerade { "on" } else { "off" },
+                    if editor.source.trim().is_empty() {
+                        "any"
+                    } else {
+                        editor.source.trim()
+                    }
+                ),
+                Style::default().fg(theme::ACCENT),
+            ),
+            Line::styled(
+                "Review includes this connection and other draft edits. No changes applied.",
+                Style::default().fg(theme::MUTED),
+            ),
+            Line::from(""),
+        ],
+        inner.width,
+    );
     let mut focus_row = 0;
 
     for field in editor.fields() {
@@ -703,7 +739,7 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
                     &editor.source
                 }
             ),
-            Field::Save => continue,
+            Field::Save | Field::Review => continue,
         };
         if selected {
             focus_row = lines.len();
@@ -748,35 +784,44 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
             ));
         }
     }
-    let offset =
-        if editor.error.is_some() && editor.error_field.is_none() && editor.field == Field::Save {
-            lines.len().saturating_sub(inner.height as usize)
-        } else if editor.error_field == Some(editor.field) {
-            focus_row
-        } else {
-            focus_row.saturating_sub(inner.height.saturating_sub(3) as usize)
-        };
+    let offset = if editor.error.is_some() && editor.error_field.is_none() {
+        lines.len().saturating_sub(inner.height as usize)
+    } else if editor.error_field == Some(editor.field) {
+        focus_row
+    } else {
+        focus_row.saturating_sub(inner.height.saturating_sub(3) as usize)
+    };
     frame.render_widget(Paragraph::new(lines).scroll((offset as u16, 0)), inner);
     bar.render(
         frame,
         controls,
         &mut app.ui,
-        (editor.field == Field::Save).then_some(0),
+        match editor.field {
+            Field::Save => Some(0),
+            Field::Review => Some(1),
+            _ => None,
+        },
         &[],
     );
 }
 
-pub(crate) fn focus_action(app: &mut TuiApp, _slot: usize) {
+pub(crate) fn focus_action(app: &mut TuiApp, slot: usize) {
     if let Some(editor) = &mut app.router_ui.forwarding {
-        editor.field = Field::Save;
+        editor.field = if slot == 1 {
+            Field::Review
+        } else {
+            Field::Save
+        };
     }
 }
 
-pub(crate) async fn handle_key(app: &mut TuiApp, key: KeyCode, _client: &ApiClient) {
+pub(crate) async fn handle_key(app: &mut TuiApp, key: KeyCode, client: &ApiClient) {
     let Some(editor) = &mut app.router_ui.forwarding else {
         app.screen = Screen::Router;
         return;
     };
+    let review = (key == KeyCode::Char('v') && editor.field != Field::Source)
+        || (key == KeyCode::Enter && editor.field == Field::Review);
     match key {
         KeyCode::Esc => {
             app.router_ui.forwarding = None;
@@ -787,26 +832,31 @@ pub(crate) async fn handle_key(app: &mut TuiApp, key: KeyCode, _client: &ApiClie
             let forward = !matches!(key, KeyCode::Up | KeyCode::BackTab);
             editor.field = super::input::move_clamped(&fields, editor.field, forward);
         }
-        KeyCode::Enter if editor.field == Field::Save => match editor.save() {
-            Ok(rules) => {
-                let selected = editor.editing.unwrap_or(rules.len() - 1);
-                stage(app, rules);
-                app.router.selected_connection = selected;
-                app.router_ui.forwarding = None;
-                app.screen = Screen::Router;
-                super::router::select_pane(app, RouterPane::Sharing);
-            }
-            Err(error) => {
-                editor.error_field = error.field;
-                if let Some(field) = error.field {
-                    editor.field = field;
-                    if field == Field::Source {
-                        editor.advanced = true;
+        _ if review || (key == KeyCode::Enter && editor.field == Field::Save) => {
+            match editor.save() {
+                Ok(rules) => {
+                    let selected = editor.editing.unwrap_or(rules.len() - 1);
+                    stage(app, rules);
+                    app.router.selected_connection = selected;
+                    app.router_ui.forwarding = None;
+                    app.screen = Screen::Router;
+                    super::router::select_pane(app, RouterPane::Sharing);
+                    if review {
+                        super::router::open_router_plan(app, client).await;
                     }
                 }
-                editor.error = Some(error.message);
+                Err(error) => {
+                    editor.error_field = error.field;
+                    if let Some(field) = error.field {
+                        editor.field = field;
+                        if field == Field::Source {
+                            editor.advanced = true;
+                        }
+                    }
+                    editor.error = Some(error.message);
+                }
             }
-        },
+        }
         KeyCode::Enter if editor.field == Field::Source => editor.field = Field::Save,
         key if editor.field == Field::Source => {
             let handled = super::input::TextEditor::new(&mut editor.source, &mut editor.cursor)
