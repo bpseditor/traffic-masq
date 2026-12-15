@@ -279,191 +279,200 @@ pub(crate) fn render_interface_inventory(
     dhcp: bool,
 ) {
     if let Some(entries) = &app.dashboard.inventory {
-        let block = panel(if dhcp {
-            "DHCP servers | Enter: configure"
+        use ratatui::widgets::{Cell, Row, Table};
+        use traffic_masq_protocol::InterfacePresence;
+        let selected = app.interface_ui.selected_inventory_interface;
+        let details = if area.height >= 10 && !entries.is_empty() {
+            5
         } else {
-            "Interfaces | Enter: edit"
-        });
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-        let name_width = entries
-            .iter()
-            .map(|entry| entry.name.chars().count() + if entry.suppressed { 12 } else { 0 })
-            .max()
-            .unwrap_or(16)
-            .max(16);
-        let header = format!(
-            "  {:<name_width$} {:<8} {:<6} {:<20} IPv4",
-            "Interface",
-            "Device",
-            "Link",
-            if dhcp { "DHCP server" } else { "Management" }
-        );
-        frame.render_widget(
-            Paragraph::new(header).style(
-                Style::default()
-                    .fg(theme::MUTED)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Rect {
-                height: inner.height.min(1),
-                ..inner
-            },
-        );
+            0
+        };
+        let [list, info] =
+            Layout::vertical([Constraint::Min(3), Constraint::Length(details)]).areas(area);
+        let title = if dhcp { "DHCP servers" } else { "Interfaces" };
+        let block = panel(&format!(
+            "{title}   {}/{}",
+            (selected + 1).min(entries.len()),
+            entries.len()
+        ));
+        let inner = block.inner(list);
         let rows = Rect {
             y: inner.y.saturating_add(1),
             height: inner.height.saturating_sub(1),
             ..inner
         };
+        let visible = usize::from(rows.height);
+        let offset = (selected + 1).saturating_sub(visible);
         app.ui.list_area = Some(rows);
-        app.ui.list_row_height = 2;
+        app.ui.list_row_height = 1;
         app.ui.list_count = entries.len();
-        let offset = app
-            .interface_ui
-            .selected_inventory_interface
-            .saturating_sub((rows.height as usize / 2).saturating_sub(1));
         app.ui.list_scroll_offset = offset;
-        let lines: Vec<Line> = entries
+        let header = Row::new([
+            "  Interface",
+            "Link",
+            "Role",
+            "IPv4",
+            if dhcp { "DHCP server" } else { "Management" },
+        ])
+        .style(
+            Style::default()
+                .fg(theme::MUTED)
+                .add_modifier(Modifier::BOLD),
+        );
+        let data = entries
             .iter()
             .enumerate()
             .skip(offset)
-            .take(rows.height as usize / 2)
-            .flat_map(|(index, entry)| {
-                let marker = if index == app.interface_ui.selected_inventory_interface {
-                    "▶"
-                } else {
-                    " "
-                };
-                let presence = match entry.presence {
-                    traffic_masq_protocol::InterfacePresence::Present => "present",
-                    traffic_masq_protocol::InterfacePresence::Missing => "missing",
-                    traffic_masq_protocol::InterfacePresence::Unknown => "unknown",
-                };
-                let link = if entry.observation_stale {
-                    "stale"
-                } else if presence == "present" {
-                    match entry.observed.as_ref() {
-                        Some(status) if status.interface.is_up => "up",
+            .take(visible)
+            .map(|(index, entry)| {
+                let config = entry.configured.as_ref();
+                let status = entry.observed.as_ref();
+                let link = match entry.presence {
+                    InterfacePresence::Missing => "missing",
+                    InterfacePresence::Unknown => "unknown",
+                    _ if entry.observation_stale => "stale",
+                    _ => match status {
+                        Some(s) if s.interface.is_up => "up",
                         Some(_) => "down",
                         None => "?",
-                    }
+                    },
+                };
+                let role = if entry.name == "lo" {
+                    "Loopback"
+                } else if config.is_some_and(|c| c.wifi_concurrent) {
+                    "In + Out"
+                } else if let Some(c) = config.filter(|c| c.role != InterfaceRole::None) {
+                    role_label(c.role, false)
+                } else if status.is_some_and(|s| s.has_default_route) {
+                    "Default"
                 } else {
                     "—"
                 };
-                let configured = entry
-                    .configured
-                    .as_ref()
-                    .and_then(|config| config.ipv4)
-                    .map(|ip| format!(" saved:{ip}"))
-                    .unwrap_or_default();
-                let addresses = entry
-                    .observed
-                    .as_ref()
-                    .map(|status| {
-                        status
-                            .ipv4_addresses
-                            .iter()
-                            .map(|address| format!("{}/{}", address.address, address.prefix_len))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    })
-                    .unwrap_or_default();
-                let style = if index == app.interface_ui.selected_inventory_interface {
-                    Style::default()
-                        .fg(theme::ACCENT)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default()
-                };
-                let presence_color = match presence {
-                    "present" => theme::MUTED,
-                    "missing" | "unknown" => theme::WARN,
-                    _ => theme::MUTED,
-                };
-                let mut spans = vec![
-                    Span::styled(
-                        format!(
-                            "{marker} {:<name_width$} ",
-                            if entry.suppressed {
-                                format!("{} [forgotten]", entry.name)
-                            } else {
-                                entry.name.clone()
-                            }
-                        ),
-                        style,
-                    ),
-                    Span::styled(
-                        format!("{presence:<8} "),
-                        Style::default().fg(presence_color),
-                    ),
-                    Span::styled(
-                        format!("{link:<6} "),
-                        Style::default().fg(super::interface_status::link_color(link)),
-                    ),
-                ];
-                if !dhcp {
-                    let (owner, color) =
-                        if entry.presence == traffic_masq_protocol::InterfacePresence::Unknown {
-                            ("unknown", theme::WARN)
-                        } else if entry
-                            .configured
-                            .as_ref()
-                            .is_some_and(|config| config.managed)
-                        {
-                            if presence == "missing" {
-                                ("saved: traffic-masq", theme::WARN)
-                            } else {
-                                ("traffic-masq", theme::GOOD)
-                            }
-                        } else {
-                            ("unmanaged", theme::MUTED)
-                        };
-                    spans.push(Span::styled(
-                        format!("{owner:<20} "),
-                        Style::default().fg(color),
-                    ));
-                }
-                if dhcp {
-                    let active = app
-                        .dhcp_ui
-                        .dhcp_interfaces
-                        .iter()
-                        .any(|name| name == &entry.name);
-                    let saved = entry
-                        .configured
-                        .as_ref()
-                        .is_some_and(|config| config.dhcp.is_some());
-                    let (label, color) = if active {
+                let address = status
+                    .and_then(|s| s.ipv4_addresses.first())
+                    .map(|a| format!("{}/{}", a.address, a.prefix_len))
+                    .or_else(|| config.and_then(|c| c.ipv4).map(|ip| format!("{ip}*")))
+                    .unwrap_or_else(|| "—".into());
+                let (label, color) = if dhcp {
+                    if app.dhcp_ui.dhcp_interfaces.contains(&entry.name) {
                         ("active", theme::GOOD)
-                    } else if saved {
+                    } else if config.is_some_and(|c| c.dhcp.is_some()) {
                         ("configured", theme::WARN)
                     } else {
                         ("disabled", theme::MUTED)
-                    };
-                    spans.push(Span::styled(
-                        format!("{label:<20} "),
-                        Style::default().fg(color),
-                    ));
+                    }
+                } else if entry.suppressed {
+                    ("forgotten", theme::WARN)
+                } else if entry.presence == InterfacePresence::Unknown {
+                    ("unknown", theme::WARN)
+                } else if config.is_some_and(|c| c.managed) {
+                    if entry.presence == InterfacePresence::Missing {
+                        ("saved", theme::WARN)
+                    } else {
+                        ("traffic-masq", theme::GOOD)
+                    }
+                } else {
+                    ("unmanaged", theme::MUTED)
+                };
+                let state = super::interface_status::state_label(app, &entry.name);
+                let (label, color) = match state {
+                    "rollback required" | "recovery required" | "commit indeterminate" => {
+                        ("recovery", theme::BAD)
+                    }
+                    "awaiting confirmation" => ("pending", theme::WARN),
+                    _ => (label, color),
+                };
+                let marker = if index == selected { "▶" } else { " " };
+                let row = Row::new([
+                    Cell::from(format!("{marker} {}", entry.name)),
+                    Cell::from(link)
+                        .style(Style::default().fg(super::interface_status::link_color(link))),
+                    Cell::from(role),
+                    Cell::from(address),
+                    Cell::from(label).style(Style::default().fg(color)),
+                ]);
+                if index == selected {
+                    row.style(
+                        Style::default()
+                            .bg(ratatui::style::Color::Rgb(25, 49, 66))
+                            .fg(ratatui::style::Color::White)
+                            .add_modifier(Modifier::BOLD),
+                    )
+                } else {
+                    row
                 }
-                spans.push(Span::raw(format!("{addresses}{configured}")));
-                let mut detail = super::interface_status::summary_line(app, &entry.name);
-                detail.spans.insert(0, Span::raw("  "));
-                if let Some(relation) = super::interface_status::relationship(app, &entry.name) {
-                    detail.spans.insert(
-                        1,
-                        Span::styled(format!("{relation} · "), Style::default().fg(theme::ACCENT)),
-                    );
+            });
+        frame.render_widget(
+            Table::new(
+                data,
+                [
+                    Constraint::Length(18),
+                    Constraint::Length(9),
+                    Constraint::Length(11),
+                    Constraint::Length(20),
+                    Constraint::Min(12),
+                ],
+            )
+            .header(header)
+            .block(block),
+            list,
+        );
+        if entries.is_empty() {
+            frame.render_widget(Paragraph::new("  No interfaces detected"), rows);
+        }
+        if let Some(entry) = entries.get(selected).filter(|_| details > 0) {
+            let name = &entry.name;
+            let forgotten = if entry.suppressed { " [forgotten]" } else { "" };
+            let action = if dhcp {
+                "configure DHCP"
+            } else {
+                "edit interface"
+            };
+            let mut lines = vec![super::interface_status::summary_line(app, name)];
+            let config = entry.configured.as_ref();
+            let addresses = entry
+                .observed
+                .iter()
+                .flat_map(|s| &s.ipv4_addresses)
+                .map(|a| format!("{}/{}", a.address, a.prefix_len))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let saved = config
+                .and_then(|c| c.ipv4)
+                .map(|ip| format!("    * Saved: {ip}"))
+                .unwrap_or_default();
+            lines.push(Line::from(format!(
+                "IPv4: {}{saved}",
+                if addresses.is_empty() {
+                    "—"
+                } else {
+                    &addresses
                 }
-                if let Some(config) = &entry.configured {
-                    detail.spans.push(Span::raw(format!(
-                        " · Router role: {}",
-                        role_label(config.role, config.wifi_concurrent)
-                    )));
-                }
-                [Line::from(spans), detail]
-            })
-            .collect();
-        frame.render_widget(Paragraph::new(lines), rows);
+            )));
+            let detail = if let Some(pool) = config.and_then(|c| c.dhcp.as_ref()).filter(|_| dhcp) {
+                format!(
+                    "Pool: {} – {}    Router: {}",
+                    pool.pool_start, pool.pool_end, pool.router
+                )
+            } else if let Some(relation) = super::interface_status::relationship(app, name) {
+                relation
+            } else if entry.observed.as_ref().is_some_and(|s| s.has_default_route) {
+                "Default route · Check management access before changing this port.".into()
+            } else if dhcp && !config.is_some_and(|c| c.managed && c.role == InterfaceRole::Output)
+            {
+                "DHCP needs a managed Output interface with a local IPv4 subnet.".into()
+            } else {
+                format!(
+                    "Router role: {}",
+                    config.map_or("None", |c| role_label(c.role, c.wifi_concurrent))
+                )
+            };
+            lines.push(Line::from(detail));
+            frame.render_widget(
+                Paragraph::new(lines).block(panel(&format!("{name}{forgotten}   Enter: {action}"))),
+                info,
+            );
+        }
         return;
     }
     let block = panel("Interfaces | [ext] external, [?] ownership unknown");

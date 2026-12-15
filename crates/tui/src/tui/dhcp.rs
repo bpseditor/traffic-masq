@@ -271,7 +271,7 @@ pub(crate) fn render_dhcp_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app
         } else {
             Style::default()
         };
-        let mut spans = vec![Span::styled(format!("{marker} {label}: "), style)];
+        let mut spans = vec![Span::styled(format!("{marker} {label:<18}"), style)];
         spans.extend(super::input::render_value_with_cursor(
             value,
             editor.cursor,
@@ -280,33 +280,27 @@ pub(crate) fn render_dhcp_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app
         ));
         Line::from(spans)
     };
-    let action = |label: &str, active: bool| {
-        let marker = if active { "▶ " } else { "  " };
-        let style = if active {
-            Style::default()
-                .fg(theme::ACCENT)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(theme::ACCENT)
-        };
-        Line::styled(format!("{marker}{label}"), style)
-    };
     let offline = editor.offline_intent.is_some();
-    let save_label = if offline {
-        "Save DHCP for device return"
-    } else {
-        DHCP_SAVE_LABEL
-    };
-    let disable_label = if offline {
-        "Remove saved DHCP settings"
-    } else {
-        DHCP_DISABLE_LABEL
+    let block = panel(&format!("DHCP server  /  {}", editor.interface));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let [body, hint, bar] = Layout::vertical([
+        Constraint::Min(8),
+        Constraint::Length(1),
+        Constraint::Length(2),
+    ])
+    .areas(inner);
+    let title = |label| {
+        Line::styled(
+            label,
+            Style::default()
+                .fg(theme::MUTED)
+                .add_modifier(Modifier::BOLD),
+        )
     };
     let mut lines = vec![
-        Line::from(format!(
-            "Interface: {}",
-            super::interface_status::describe(app, &editor.interface)
-        )),
+        super::interface_status::summary_line(app, &editor.interface),
+        title("Address pool"),
         field(
             "Pool start",
             &editor.pool_start,
@@ -317,58 +311,86 @@ pub(crate) fn render_dhcp_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app
             &editor.pool_end,
             editor.field == DhcpField::PoolEnd,
         ),
+        title("Client settings"),
         field("Router", &editor.router, editor.field == DhcpField::Router),
         field(
-            "DNS servers (comma-separated)",
+            "DNS servers",
             &editor.dns_servers,
             editor.field == DhcpField::DnsServers,
         ),
         field(
-            "Lease seconds",
+            "Lease (seconds)",
             &editor.lease_seconds,
             editor.field == DhcpField::LeaseSeconds,
         ),
-        Line::styled(
-            if offline {
-                "Device missing: saves settings for when it returns."
-            } else {
-                "Applies temporarily; confirmation is required to save."
-            },
-            Style::default().fg(theme::MUTED),
-        ),
-        Line::styled(
-            "arrows: move | Enter: activate | type digits, '.', ',' to edit",
-            Style::default().fg(theme::MUTED),
-        ),
-        Line::from(""),
     ];
-
-    let mut button_rows: Vec<(u16, &str, usize)> = Vec::new();
-
-    button_rows.push((lines.len() as u16, save_label, 0));
-    lines.push(action(save_label, editor.field == DhcpField::Save));
-
-    button_rows.push((lines.len() as u16, DHCP_LEASES_LABEL, 1));
-    lines.push(action(DHCP_LEASES_LABEL, editor.field == DhcpField::Leases));
-
-    button_rows.push((lines.len() as u16, disable_label, 2));
-    lines.push(action(disable_label, editor.field == DhcpField::Disable));
-
-    let block = panel("DHCP editor");
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    for (row_index, label, slot) in button_rows {
-        app.ui.buttons.push((
-            Rect {
-                x: inner.x,
-                y: inner.y + row_index,
-                width: label.len() as u16,
-                height: 1,
-            },
-            slot,
-        ));
+    if body.height >= 10 {
+        lines.insert(4, Line::from(""));
+        lines.insert(1, Line::from(""));
     }
-    frame.render_widget(Paragraph::new(lines), inner);
+    frame.render_widget(Paragraph::new(lines), body);
+    let help = match editor.field {
+        DhcpField::DnsServers => "Separate DNS addresses with commas.",
+        DhcpField::LeaseSeconds => "Duration in seconds. Leave blank for the default.",
+        DhcpField::Disable if offline => "Remove the saved DHCP configuration for this device.",
+        DhcpField::Disable => "Stop serving new leases on this interface.",
+        _ if offline => "Saved settings take effect automatically when the device returns.",
+        _ => "Changes are temporary until you confirm them.",
+    };
+    frame.render_widget(
+        Paragraph::new(help).style(Style::default().fg(theme::MUTED)),
+        hint,
+    );
+    let labels = [
+        if offline {
+            "Save for device return"
+        } else {
+            DHCP_SAVE_LABEL
+        },
+        DHCP_LEASES_LABEL,
+        if offline {
+            "Remove saved DHCP"
+        } else {
+            DHCP_DISABLE_LABEL
+        },
+    ];
+    let mut x = bar.x;
+    for (slot, label) in labels.into_iter().enumerate() {
+        let active = editor.field == [DhcpField::Save, DhcpField::Leases, DhcpField::Disable][slot];
+        let text = if active {
+            format!("[>{label}<]")
+        } else {
+            format!("[ {label} ]")
+        };
+        let width = text.len() as u16;
+        if slot == 2 {
+            x = bar.right().saturating_sub(width);
+        }
+        if bar.height == 0 || x < bar.x || x + width > bar.right() {
+            continue;
+        }
+
+        let style = if active {
+            Style::default()
+                .bg(if slot == 2 {
+                    theme::WARN
+                } else {
+                    theme::SELECTED_BG
+                })
+                .fg(theme::SELECTED_FG)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(if slot == 2 {
+                theme::WARN
+            } else {
+                theme::ACCENT
+            })
+        };
+        let rect = Rect::new(x, bar.bottom() - 1, width, 1);
+        frame.render_widget(Paragraph::new(text).style(style), rect);
+        app.ui.buttons.push((rect, slot));
+        x += width + 2;
+    }
 }
 
 pub(crate) fn render_dhcp_leases(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiApp) {

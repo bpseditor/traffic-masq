@@ -226,6 +226,47 @@ fn virtual_ap_inventory_identifies_the_parent_at_80_columns() {
         .map(|cell| cell.symbol())
         .collect();
     assert!(text.contains(&format!("Wi-Fi input; AP: {ap}")));
+    assert_eq!(app.ui.list_row_height, 1);
+    set_interface_selection(&mut app, 1);
+    terminal
+        .draw(|frame| render_interface_list(frame, frame.area(), &mut app))
+        .unwrap();
+    let text: String = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
     assert!(text.contains("Wi-Fi AP of wlan0"));
-    assert_eq!(app.ui.list_row_height, 2);
+}
+
+#[test]
+fn inventory_scroll_and_details_follow_the_same_port_on_both_tabs() {
+    let mut app = TuiApp::default();
+    app.dashboard.inventory = Some(
+        (0..14)
+            .map(|id| {
+                serde_json::from_value(serde_json::json!({
+            "name":format!("eth{id}"),"config_source":"none","presence":"present",
+            "observed":status(id),"readiness":"ready","suppressed":false,"observation_stale":false,
+            "blockers":[],"references":[]
+        })).unwrap()
+            })
+            .collect(),
+    );
+    set_interface_selection(&mut app, 13);
+    for dhcp in [false, true] {
+        let mut term = Terminal::new(TestBackend::new(80, 17)).unwrap();
+        term.draw(|frame| render_interface_inventory(frame, frame.area(), &mut app, dhcp))
+            .unwrap();
+        let rows = app.ui.list_area.unwrap();
+        assert_eq!(rows.height, 9);
+        assert_eq!(app.ui.list_scroll_offset, 5);
+        assert_eq!(app.ui.list_row_height, 1);
+        let buf = term.backend().buffer();
+        let line = |y| (0..80).map(|x| buf[(x, y)].symbol()).collect::<String>();
+        assert!(line(rows.bottom() - 1).contains("▶ eth13"));
+        assert!(line(rows.bottom() + 1).contains("eth13   Enter"));
+    }
 }
