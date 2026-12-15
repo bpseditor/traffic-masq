@@ -34,6 +34,20 @@ pub(super) fn key_for_slot(slot: usize) -> Option<KeyCode> {
     }
 }
 
+// Only editor exit dialogs opt into quick discard. Esc must keep cancelling
+// confirmations for network operations and saved configuration deletion.
+pub(super) fn discard_key(screen: Screen, dialog: &Dialog) -> Option<KeyCode> {
+    match screen {
+        Screen::InterfaceEditor | Screen::WifiEditor if dialog.secondary.is_some() => {
+            Some(KeyCode::Delete)
+        }
+        Screen::WifiProfileEditor | Screen::DhcpClientEditor | Screen::RouterSettings => {
+            Some(KeyCode::Enter)
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn current(app: &TuiApp) -> Option<Dialog> {
     match app.screen {
         Screen::WifiProfiles | Screen::WifiApProfiles => super::wifi::profile_delete_dialog(app),
@@ -270,8 +284,7 @@ pub(super) fn discard_edits_dialog(title: &'static str, target: String) -> Dialo
         secondary: None,
         lines: vec![
             target,
-            "Unsaved edits will be discarded. No changes are applied. Esc returns to editing."
-                .into(),
+            "Esc or D discards unsaved edits. C continues editing. No changes are applied.".into(),
         ],
     }
 }

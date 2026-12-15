@@ -550,7 +550,7 @@ pub(super) fn confirmation(app: &TuiApp) -> Option<super::confirmation::Dialog> 
     if editor.exit_requested {
         return Some(super::confirmation::Dialog {
             title: "Leave interface editor?", action: "Keep draft", secondary: Some("Discard edits"),
-            lines: vec![format!("Interface: {}", editor.interface), "Keep draft to resume it in this session; no network changes are applied. Discard removes the unsaved edits. Cancel continues editing.".into()],
+            lines: vec![format!("Interface: {}", editor.interface), "Keep draft lets you resume in this session without applying changes. Esc or D discards edits. C continues editing.".into()],
         });
     }
     let forget = editor.intent_confirmation?;
