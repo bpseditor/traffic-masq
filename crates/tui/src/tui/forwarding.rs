@@ -32,6 +32,7 @@ enum Field {
 
 #[derive(Debug, Clone)]
 pub(crate) struct ForwardingEditor {
+    return_screen: Screen,
     rules: Vec<ForwardingConfig>,
     editing: Option<usize>,
     interfaces: Vec<String>,
@@ -174,6 +175,58 @@ async fn open(app: &mut TuiApp, client: &ApiClient, edit: bool, egress: Option<S
     } else {
         None
     };
+    start_editor(app, rules, editing, egress, None);
+}
+
+pub(super) async fn open_from_dhcp(app: &mut TuiApp, client: &ApiClient) {
+    let Some(name) = super::interfaces::selected_interface_name(app) else {
+        app.push_message(LogLevel::Warn, "Select a LAN port first.");
+        return;
+    };
+    let Some(rules) = load_rules(app, client).await else {
+        return;
+    };
+    if let Some(index) = rules.iter().position(|rule| rule.from == name) {
+        super::router::select_pane(app, RouterPane::Sharing);
+        app.router.selected_connection = index;
+        app.screen = Screen::Router;
+        app.push_message(
+            LogLevel::Info,
+            format!("Found a sharing rule for {name}. Press Enter to edit it."),
+        );
+        return;
+    }
+    if app.router.recovery_blocks_mutations() || app.router_ui.router_pending.is_some() {
+        app.push_message(
+            LogLevel::Warn,
+            "Resolve pending router changes in Route before adding sharing.",
+        );
+        return;
+    }
+    let managed_output = app
+        .router
+        .saved_interfaces
+        .iter()
+        .find(|port| port.name == name)
+        .and_then(|port| port.configured.as_ref())
+        .is_some_and(|config| config.managed && config.role == InterfaceRole::Output);
+    if !managed_output {
+        app.push_message(
+            LogLevel::Warn,
+            "Sharing needs a managed Output. Press i to edit this port.",
+        );
+        return;
+    }
+    start_editor(app, rules, None, None, Some(name));
+}
+
+fn start_editor(
+    app: &mut TuiApp,
+    rules: Vec<ForwardingConfig>,
+    editing: Option<usize>,
+    egress: Option<String>,
+    lan: Option<String>,
+) {
     let mut interfaces = super::router::sharing_interface_names(app);
     if let Some(egress) = &egress {
         interfaces.push(egress.clone());
@@ -188,8 +241,23 @@ async fn open(app: &mut TuiApp, client: &ApiClient, edit: bool, egress: Option<S
         return;
     }
     let rule = editing.map(|index| &rules[index]);
-    let (default_from, default_to) =
-        preferred_new_connection_endpoints(app, &interfaces, egress.as_deref());
+    let (default_from, default_to) = if let Some(name) = lan.as_ref() {
+        let Some(from) = interfaces.iter().position(|candidate| candidate == name) else {
+            return;
+        };
+        let Some(to) =
+            default_egress(app, &interfaces).filter(|to| *to != from && interfaces[*to] != "lo")
+        else {
+            app.push_message(
+                LogLevel::Warn,
+                "No separate default uplink. Choose an exit in Route → Internet sharing.",
+            );
+            return;
+        };
+        (from, to)
+    } else {
+        preferred_new_connection_endpoints(app, &interfaces, egress.as_deref())
+    };
     let to = rule
         .and_then(|rule| interfaces.iter().position(|name| name == &rule.to))
         .unwrap_or(default_to);
@@ -200,6 +268,11 @@ async fn open(app: &mut TuiApp, client: &ApiClient, edit: bool, egress: Option<S
         .and_then(|rule| rule.source_subnet)
         .map_or(String::new(), |subnet| subnet.to_string());
     let editor = ForwardingEditor {
+        return_screen: if lan.is_some() {
+            Screen::DhcpInterfaceList
+        } else {
+            Screen::Router
+        },
         interfaces,
         editing,
         from,
@@ -217,27 +290,21 @@ async fn open(app: &mut TuiApp, client: &ApiClient, edit: bool, egress: Option<S
     app.screen = Screen::Forwarding;
 }
 
-fn preferred_new_connection_endpoints(
-    app: &TuiApp,
-    interfaces: &[String],
-    explicit_egress: Option<&str>,
-) -> (usize, usize) {
-    let fallback_to = usize::from(interfaces.len() > 1);
-    let to = explicit_egress
-        .and_then(|egress| interfaces.iter().position(|name| name == egress))
-        .or_else(|| {
-            app.dashboard.routes.as_ref().and_then(|routes| {
-                routes
-                    .iter()
-                    .filter(|route| route.destination.prefix_len() == 0)
-                    .filter_map(|route| {
-                        let name = route.output_interface.as_ref()?;
-                        let index = interfaces.iter().position(|candidate| candidate == name)?;
-                        Some((route.table != 254, route.metric.unwrap_or(0), index))
-                    })
-                    .min()
-                    .map(|(_, _, index)| index)
-            })
+fn default_egress(app: &TuiApp, interfaces: &[String]) -> Option<usize> {
+    app.dashboard
+        .routes
+        .as_ref()
+        .and_then(|routes| {
+            routes
+                .iter()
+                .filter(|route| route.destination.prefix_len() == 0)
+                .filter_map(|route| {
+                    let name = route.output_interface.as_ref()?;
+                    let index = interfaces.iter().position(|candidate| candidate == name)?;
+                    Some((route.table != 254, route.metric.unwrap_or(0), index))
+                })
+                .min()
+                .map(|(_, _, index)| index)
         })
         .or_else(|| {
             app.dashboard.interfaces.iter().find_map(|status| {
@@ -248,6 +315,17 @@ fn preferred_new_connection_endpoints(
                 })?
             })
         })
+}
+
+fn preferred_new_connection_endpoints(
+    app: &TuiApp,
+    interfaces: &[String],
+    explicit_egress: Option<&str>,
+) -> (usize, usize) {
+    let fallback_to = usize::from(interfaces.len() > 1);
+    let to = explicit_egress
+        .and_then(|egress| interfaces.iter().position(|name| name == egress))
+        .or_else(|| default_egress(app, interfaces))
         .unwrap_or(fallback_to);
 
     let from = interfaces
@@ -824,8 +902,8 @@ pub(crate) async fn handle_key(app: &mut TuiApp, key: KeyCode, client: &ApiClien
         || (key == KeyCode::Enter && editor.field == Field::Review);
     match key {
         KeyCode::Esc => {
+            app.screen = editor.return_screen;
             app.router_ui.forwarding = None;
-            app.screen = Screen::Router;
         }
         KeyCode::Up | KeyCode::BackTab | KeyCode::Down | KeyCode::Tab => {
             let fields = editor.fields();

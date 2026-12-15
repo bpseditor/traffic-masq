@@ -514,6 +514,7 @@ pub(crate) async fn handle_dhcp_interface_list_key(
     client: &ApiClient,
 ) {
     match key {
+        KeyCode::Char('s') => super::forwarding::open_from_dhcp(app, client).await,
         KeyCode::Char('l') => {
             if let Some(name) = super::interfaces::selected_interface_name(app) {
                 open_dhcp_leases(app, client, name, Screen::DhcpInterfaceList).await;
