@@ -346,11 +346,26 @@ pub(crate) fn help_pairs(app: &TuiApp) -> Vec<(&'static str, &'static str)> {
     {
         return vec![("↑/↓", "details"), ("PgUp/Dn", "page"), ("Esc", "back")];
     }
-    if app.screen == Screen::Router && app.router.topology.open {
+    if app.screen == Screen::Forwarding
+        && app
+            .router_ui
+            .forwarding
+            .as_ref()
+            .is_some_and(|e| e.editing_source())
+    {
+        vec![
+            ("←/→", "cursor"),
+            ("↑/↓", "field"),
+            ("Enter", "next"),
+            ("Esc", "cancel"),
+        ]
+    } else if app.screen == Screen::Router && app.router.topology.open {
         vec![("Arrows", "scroll"), ("PgUp/Dn", "page"), ("Esc/t", "back")]
     } else if app.screen == Screen::Router && app.router.pane == super::router::RouterPane::Sharing
     {
         vec![
+            ("a", "add"),
+            ("v", "review"),
             ("↑/↓", "connection"),
             ("Tab", "focus"),
             ("Enter", "activate"),
@@ -542,7 +557,14 @@ pub(crate) fn screen_help_pairs(screen: Screen) -> Vec<(&'static str, &'static s
             ("Enter", "apply at end"),
             ("Esc", "back"),
         ],
-        Screen::Forwarding | Screen::PortForwarding => vec![
+        Screen::Forwarding => vec![
+            ("v", "review"),
+            ("↑/↓", "field"),
+            ("←/→", "choose"),
+            ("Enter", "activate"),
+            ("Esc", "cancel"),
+        ],
+        Screen::PortForwarding => vec![
             ("↑/↓", "field"),
             ("←/→", "choose"),
             ("Enter", "next/activate"),

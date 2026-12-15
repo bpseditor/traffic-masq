@@ -762,3 +762,65 @@ async fn sharing_opens_missing_device_settings_with_offline_edit_and_delete_avai
         assert!(notices.contains("edit or delete settings"));
     }
 }
+
+#[tokio::test]
+async fn review_shortcut_validates_before_preview_and_retains_draft_on_failure() {
+    use traffic_masq_protocol::ControlResponse;
+    for click in [false, true] {
+        let mock = super::super::test_api::mock(vec![ControlResponse::Error {
+            message: "preview unavailable".into(),
+        }])
+        .await;
+        let mut app = TuiApp {
+            screen: Screen::Forwarding,
+            ..Default::default()
+        };
+        app.ui.input_enabled = true;
+        let mut form = editor();
+        form.field = Field::From;
+        form.from = form.to;
+        app.router_ui.forwarding = Some(form);
+        super::super::handle_key(&mut app, KeyCode::Char('v'), &mock.client, false).await;
+        assert_eq!(app.router_ui.forwarding.as_ref().unwrap().field, Field::To);
+        assert!(mock.calls.lock().unwrap().is_empty());
+        assert!(!app.router.staged);
+        app.router_ui.forwarding.as_mut().unwrap().from = 0;
+        let key = if click {
+            focus_action(&mut app, 1);
+            KeyCode::Enter
+        } else {
+            KeyCode::Char('v')
+        };
+        super::super::handle_key(&mut app, key, &mock.client, false).await;
+        assert!(app.router.staged);
+        assert_eq!(app.screen, Screen::Router);
+        assert_eq!(app.router.pane, RouterPane::Sharing);
+        let calls = mock.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].body["type"], "router_intent_preview");
+    }
+}
+
+#[tokio::test]
+async fn empty_list_enter_opens_add_and_source_input_never_triggers_review() {
+    let mut app = TuiApp::default();
+    app.router.staged = true;
+    app.router.proposed_router_config.forwarding = Some(vec![]);
+    app.dashboard.interfaces = vec![
+        interface_status("lan0", false),
+        interface_status("wan0", true),
+    ];
+    let client = ApiClient::new("/must-not-connect");
+    handle_list_key(&mut app, KeyCode::Enter, &client).await;
+    assert_eq!(app.screen, Screen::Forwarding);
+    let form = app.router_ui.forwarding.as_mut().unwrap();
+    assert!(form.editing.is_none());
+    form.advanced = true;
+    form.field = Field::Source;
+    handle_key(&mut app, KeyCode::Char('v'), &client).await;
+    assert_eq!(
+        app.router_ui.forwarding.as_ref().unwrap().field,
+        Field::Source
+    );
+    assert_eq!(app.screen, Screen::Forwarding);
+}

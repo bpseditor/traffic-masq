@@ -511,7 +511,9 @@ its section labels:
 - **Routes** edits destinations, gateways, interfaces, tables and metrics.
 - **Internet sharing** lists independent connections in **From / Through / NAT /
   Source subnet** columns. Select a row and **Edit**, or choose **Add** or **Delete**.
-  Up/Down selects rows; Tab switches to actions; Left/Right selects an action.
+  Press **Enter** on an empty list to add the first connection. Use **a** to
+  add another, **↑/↓** to select a row and **v** to review the router draft.
+  Tab switches to actions and Left/Right selects an action.
 - **Topology** shows configured connections and observed default routes. This is
   a configuration overview, not a verified packet path.
 - **Port forwarding** maps incoming IPv4 TCP/UDP ports to another host, with
@@ -520,12 +522,17 @@ its section labels:
 In the sharing editor, choose **Traffic from**, **Internet through** and
 **Masquerade**. **Advanced** reveals the optional IPv4 **Source subnet**; leaving
 it empty means any source. A scope such as `192.168.10.0/24` restricts both
-forwarding and NAT. Enter on **Save connection** stages the change. Editing an
+forwarding and NAT. **Save to draft** stages the change and returns to the list.
+**Review all changes** stages the connection and opens the router plan. Editing an
 existing connection replaces that row, including when its interfaces change.
 Esc cancels the current editor without discarding earlier staged changes.
 
 From a selected route, press **n** or **Share via: n** to start a new sharing
-connection with the route's output interface filled in. The resulting rule is
+connection with the route's output interface filled in. Check the endpoints,
+NAT and source subnet. Press **v** to review all pending changes, including
+earlier edits. In the source subnet field, press **Enter** first to finish typing.
+Review leaves the network unchanged until you explicitly apply the plan.
+The resulting rule is
 independent of the route: changing or deleting that route does not rewrite the
 sharing rule.
 
