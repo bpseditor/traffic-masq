@@ -2131,6 +2131,7 @@ async fn sharing_conflicts_and_missing_gateway_fail_before_mutation() {
         }
         let before = network.routes.lock().unwrap().clone();
         let error = sharing::desired(&network, &desired()).await.unwrap_err();
+        assert_eq!(error.is::<sharing::SharingUnavailable>(), !conflicting_rule);
         assert!(error.to_string().contains(if conflicting_rule {
             "foreign rule"
         } else {

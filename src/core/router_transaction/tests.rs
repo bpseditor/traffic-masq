@@ -101,6 +101,7 @@ struct FakeSubsystems {
     rollback_credentials_restored: StdMutex<Vec<bool>>,
     prepare_fail: std::sync::atomic::AtomicBool,
     prepare_attempts: std::sync::atomic::AtomicUsize,
+    missing_gateway: std::sync::atomic::AtomicBool,
     drifted: StdMutex<bool>,
     retained: StdMutex<Vec<Vec<String>>>,
     rollback_secret: StdMutex<Option<std::path::PathBuf>>,
@@ -123,6 +124,7 @@ impl FakeSubsystems {
             rollback_credentials_restored: StdMutex::new(Vec::new()),
             prepare_fail: std::sync::atomic::AtomicBool::new(false),
             prepare_attempts: std::sync::atomic::AtomicUsize::new(0),
+            missing_gateway: Default::default(),
             drifted: StdMutex::new(false),
             retained: StdMutex::new(Vec::new()),
             rollback_secret: StdMutex::new(None),
@@ -337,6 +339,11 @@ impl RouterSubsystems for FakeSubsystems {
         self.record("health_dhcp")
     }
     async fn health_dataplane(&self, _: &crate::core::router::RouterDesired) -> Result<()> {
+        if self.missing_gateway.load(Ordering::SeqCst) {
+            return Err(
+                crate::firewall::sharing::SharingUnavailable::DefaultRoute("wan0".into()).into(),
+            );
+        }
         self.record("health_dataplane")
     }
     async fn quiesce_uplink_dhcp(
@@ -2329,4 +2336,33 @@ async fn sharing_snapshot_reopens_and_finalization_failure_retains_recovery_unti
         .unwrap();
     let token = restored.apply(plan).await.unwrap();
     restored.commit(&token).await.unwrap();
+}
+
+#[tokio::test]
+async fn missing_sharing_gateway_defers_repair_before_journal_and_keeps_admission_open() {
+    let fake = FakeSubsystems::new();
+    let (coordinator, overrides, _directory) = coordinator_with(fake.clone()).await;
+    let candidate = build_candidate(&overrides).await;
+    overrides.commit_candidate(&candidate).await.unwrap();
+    let desired = candidate.desired().clone();
+    fake.missing_gateway.store(true, Ordering::SeqCst);
+    for _ in 0..=recovery_control::MAX_ATTEMPTS {
+        let error = coordinator
+            .reconcile_dataplane(desired.clone())
+            .await
+            .unwrap_err();
+        assert!(error.is::<crate::firewall::sharing::SharingUnavailable>());
+        assert_eq!(coordinator.status().await, CoordinatorStatus::Idle);
+        assert!(!coordinator.inner.journal.exists());
+        assert!(coordinator.view().await.token.is_none());
+    }
+    assert_eq!(fake.prepare_attempts.load(Ordering::SeqCst), 0);
+    assert!(!fake
+        .events()
+        .iter()
+        .any(|e| e.starts_with("apply_") || e.starts_with("rollback_")));
+    fake.missing_gateway.store(false, Ordering::SeqCst);
+    coordinator.reconcile_dataplane(desired).await.unwrap();
+    assert_eq!(coordinator.last_applied_revision(), Some(1));
+    assert_eq!(overrides.committed_revision().await, 1);
 }

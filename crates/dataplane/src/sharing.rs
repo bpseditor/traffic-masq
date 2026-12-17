@@ -9,6 +9,20 @@ use traffic_masq_netlink::{
 
 use crate::RouterDataplaneDesired;
 
+/// A live prerequisite for deriving sharing routes is absent. A background
+/// dataplane rewrite cannot supply these links or routes.
+#[derive(Debug, thiserror::Error)]
+pub enum SharingUnavailable {
+    #[error("sharing ingress {0} is unavailable")]
+    Ingress(String),
+    #[error("sharing egress {0} is unavailable")]
+    Egress(String),
+    #[error("sharing ingress {0} has no IPv4 route for replies")]
+    ReplyRoute(String),
+    #[error("sharing Through {0} has no IPv4 default route/gateway")]
+    DefaultRoute(String),
+}
+
 const PROTOCOL: u8 = traffic_masq_netlink::TRAFFIC_MASQ_SHARING_ROUTE_PROTOCOL;
 const TABLE_PREFIX: u32 = 0x5400_0000;
 const RETURN_PRIORITY: u32 = 5_000;
@@ -157,11 +171,11 @@ pub(crate) async fn desired(
         let ingress = interfaces
             .iter()
             .find(|i| i.name == rule.from && i.is_up)
-            .with_context(|| format!("sharing ingress {} is unavailable", rule.from))?;
+            .ok_or_else(|| SharingUnavailable::Ingress(rule.from.clone()))?;
         let egress = interfaces
             .iter()
             .find(|i| i.name == rule.to && i.is_up)
-            .with_context(|| format!("sharing egress {} is unavailable", rule.to))?;
+            .ok_or_else(|| SharingUnavailable::Egress(rule.to.clone()))?;
         state.interfaces.insert(ingress.index, ingress.name.clone());
         state.interfaces.insert(egress.index, egress.name.clone());
         let lan: Vec<_> = observed
@@ -174,8 +188,7 @@ pub(crate) async fn desired(
             .collect();
         anyhow::ensure!(
             !lan.is_empty(),
-            "sharing ingress {} has no IPv4 route for replies",
-            rule.from
+            SharingUnavailable::ReplyRoute(rule.from.clone())
         );
         let mut outgoing = policy_rule(table, OUTBOUND_PRIORITY, &rule.from);
         outgoing.source = rule.source_subnet.filter(|s| s.prefix_len() != 0);
@@ -225,8 +238,7 @@ pub(crate) async fn desired(
             .collect();
         anyhow::ensure!(
             candidates.iter().any(|r| r.destination.prefix_len() == 0),
-            "sharing Through {} has no IPv4 default route/gateway",
-            rule.to
+            SharingUnavailable::DefaultRoute(rule.to.clone())
         );
         // Main is authoritative when it supplies the exit default. Otherwise
         // use one unambiguous tunnel table, preserving other policy scopes.
