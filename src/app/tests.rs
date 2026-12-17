@@ -624,6 +624,97 @@ fn hotplug_reconcile_config() -> AppConfig {
     config
 }
 
+/// Reproduce the single netlink request lock while the scheduler and a
+/// running interface worker both need a link dump.
+#[tokio::test]
+async fn intent_refresh_keeps_polling_the_worker_that_owns_the_netlink_lock() {
+    struct SerializedNetwork {
+        desired: DesiredNetworkState,
+        dumps: std::sync::atomic::AtomicUsize,
+        request: Mutex<()>,
+        reply: tokio::sync::Notify,
+    }
+
+    #[async_trait]
+    impl NetworkProvider for SerializedNetwork {
+        async fn list_interfaces(&self) -> Result<Vec<crate::netlink::NetworkInterface>> {
+            let dump = self.dumps.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            // The refresh wakes the worker but must then wait for its lock.
+            if dump == 2 {
+                self.reply.notify_one();
+            }
+            let _guard = self.request.lock().await;
+            if dump == 1 {
+                self.desired.request_convergence();
+                self.reply.notified().await;
+            }
+            Ok(vec![crate::netlink::NetworkInterface {
+                is_wireless: false,
+                index: 7,
+                name: "lan0".into(),
+                is_up: true,
+                rx_bytes: 0,
+                tx_bytes: 0,
+            }])
+        }
+
+        async fn list_ipv4_addresses(&self, _: &str) -> Result<Vec<Ipv4AddressInfo>> {
+            Ok(Vec::new())
+        }
+        async fn set_link_up(&self, _: &str) -> Result<()> {
+            unreachable!()
+        }
+        async fn set_link_down(&self, _: &str) -> Result<()> {
+            unreachable!()
+        }
+        async fn add_ipv4_address(
+            &self,
+            _: &str,
+            _: Ipv4Addr,
+            _: u8,
+            _: AddressOwnership,
+        ) -> Result<()> {
+            unreachable!()
+        }
+        async fn delete_ipv4_address(&self, _: &str, _: Ipv4Addr, _: u8) -> Result<()> {
+            unreachable!()
+        }
+    }
+
+    let mut config = hotplug_reconcile_config();
+    let lan = config.network.interfaces.get_mut("lan0").unwrap();
+    lan.ipv4 = None;
+    lan.dhcp = None;
+    let directory = tempdir().unwrap();
+    let overrides = RuntimeOverrideManager::load(directory.path(), &config)
+        .await
+        .unwrap();
+    let desired = DesiredNetworkState::new(config, overrides);
+    let network = Arc::new(SerializedNetwork {
+        desired: desired.clone(),
+        dumps: Default::default(),
+        request: Mutex::new(()),
+        reply: Default::default(),
+    });
+    let failures = tokio::time::timeout(
+        Duration::from_secs(3),
+        reconcile_network_runtime_once(
+            &desired,
+            &AddressOwnershipJournal::in_memory(),
+            network.clone(),
+            &FakeDhcpReconciler::default(),
+            None::<&FakeWifiReconciler>,
+            None::<&FakeWifiReconciler>,
+            None::<&FakeDhcpClientReconciler>,
+        ),
+    )
+    .await
+    .expect("refresh must release the shared network gate")
+    .unwrap();
+    assert!(failures.is_empty(), "{failures:?}");
+    assert!(network.dumps.load(std::sync::atomic::Ordering::SeqCst) >= 4);
+}
+
 #[test]
 fn interface_reapply_detects_link_or_address_drift() {
     let config = hotplug_reconcile_config();
