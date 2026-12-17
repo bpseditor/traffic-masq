@@ -674,6 +674,19 @@ baselines. Startup does not independently restore router provisioning secrets
 before the router recovery decision. Failed credential restoration prevents its
 runtime consumers from being restarted by that rollback.
 
+If the router reports `Snapshot restored, waiting for the WAN gateway`, the
+saved settings were restored but the final Internet sharing route calculation
+could not find an IPv4 default route. Check the named uplink and its gateway.
+While the gateway is still missing, automatic attempts in this daemon session
+only observe routing and update the recovery record. They count toward the
+same three-attempt limit. The transaction stays pending.
+
+When the gateway returns, the next attempt restores and verifies all owners
+before retiring the journal. Manual retry and force cancellation always run
+the full pass. Restart drops the in-memory shortcut and preserves the durable
+attempt budget and any stop. A gateway lost during verification after a
+routing write also requires full restoration.
+
 Keep the complete state directory, including these control records and recovery
 receipts. Do not edit/delete them to renew the budget, and do not downgrade to a
 daemon that ignores them while recovery is unresolved. If the control record is

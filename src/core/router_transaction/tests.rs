@@ -324,6 +324,15 @@ impl RouterSubsystems for FakeSubsystems {
     async fn rollback_dhcp_scoped(&self, _: &[DhcpServiceSpec], _: &[String]) -> Result<()> {
         self.fail_if_matched("rollback_dhcp", &self.rollback_fail)
     }
+    async fn check_restored_sharing(&self, _: &RouterDataplaneSnapshot) -> Result<()> {
+        self.record("check_restored_sharing")?;
+        if self.missing_gateway.load(Ordering::SeqCst) {
+            return Err(
+                crate::firewall::sharing::SharingUnavailable::DefaultRoute("wan0".into()).into(),
+            );
+        }
+        Ok(())
+    }
     async fn refresh_restored_dataplane(&self, _: &RouterDataplaneSnapshot) -> Result<()> {
         if self.missing_gateway.load(Ordering::SeqCst) {
             return Err(
@@ -2279,7 +2288,13 @@ async fn force_cancel_only_defers_missing_refresh_after_verified_snapshot_restor
     sharing_restart(true).await;
 }
 
-async fn sharing_restart(force: bool) {
+async fn sharing_fixture() -> (
+    Arc<FakeSubsystems>,
+    RouterTransactionCoordinator,
+    RuntimeOverrideManager,
+    tempfile::TempDir,
+    RouterSnapshot,
+) {
     let fake = FakeSubsystems::new();
     let (coordinator, overrides, directory) = coordinator_with(fake.clone()).await;
     let candidate = build_candidate(&overrides).await;
@@ -2322,6 +2337,105 @@ async fn sharing_restart(force: bool) {
         reopened.clone(),
         Duration::from_secs(60),
     );
+    (fake, restored, reopened, directory, snapshot)
+}
+
+// Drive the retry ticks explicitly so background timers cannot race assertions.
+async fn recover_before_manual_timer_ticks(coordinator: &RouterTransactionCoordinator) {
+    assert!(coordinator.recover().await.is_err());
+    coordinator.inner.timer_epoch.fetch_add(1, Ordering::SeqCst);
+}
+
+#[tokio::test]
+async fn gateway_wait_probes_only_until_wan_returns_then_runs_full_restore() {
+    let (fake, restored, _, _directory, _) = sharing_fixture().await;
+    fake.missing_gateway.store(true, Ordering::SeqCst);
+    recover_before_manual_timer_ticks(&restored).await;
+    let before = fake.events().len();
+    let journal = &restored.inner.journal;
+    let bytes = std::fs::read(journal).unwrap();
+    assert!(restored.rollback_timeout_fired("sharing-restart").await);
+    assert_eq!(&fake.events()[before..], &["check_restored_sharing"]);
+    let progress = restored.recovery().progress(journal).unwrap();
+    assert_eq!(progress.attempts, 2);
+    assert_eq!(
+        progress.failure_kind,
+        recovery_control::FailureKind::Transient
+    );
+    assert!(progress.last_error.contains("waiting for the WAN gateway"));
+    assert_eq!(std::fs::read(journal).unwrap(), bytes);
+    fake.missing_gateway.store(false, Ordering::SeqCst);
+    assert!(!restored.rollback_timeout_fired("sharing-restart").await);
+    assert!(fake.events()[before..]
+        .iter()
+        .any(|e| e == "rollback_interfaces"));
+    assert_eq!(restored.status().await, CoordinatorStatus::Idle);
+    assert!(!journal.exists());
+}
+
+#[tokio::test]
+async fn gateway_wait_manual_retry_rechecks_owners_even_before_budget_expires() {
+    let (fake, restored, _, _directory, _) = sharing_fixture().await;
+    fake.missing_gateway.store(true, Ordering::SeqCst);
+    recover_before_manual_timer_ticks(&restored).await;
+    let before = fake.events().len();
+    fake.fail_rollback("rollback_routes");
+    assert!(restored
+        .rollback_with_token("sharing-restart")
+        .await
+        .is_err());
+    let events = fake.events();
+    assert!(events[before..].iter().any(|e| e == "rollback_routes"));
+    assert!(!events[before..]
+        .iter()
+        .any(|e| e == "check_restored_sharing"));
+    assert!(restored.inner.journal.exists());
+}
+
+#[tokio::test]
+async fn gateway_wait_exhausts_budget_and_force_cancel_rechecks_all_owners() {
+    let (fake, restored, _, _directory, _) = sharing_fixture().await;
+    fake.missing_gateway.store(true, Ordering::SeqCst);
+    recover_before_manual_timer_ticks(&restored).await;
+    let before = fake.events().len();
+    assert!(restored.rollback_timeout_fired("sharing-restart").await);
+    assert!(!restored.rollback_timeout_fired("sharing-restart").await);
+    assert_eq!(&fake.events()[before..], &["check_restored_sharing"; 2]);
+    assert!(restored.recovery().stopped(&restored.inner.journal));
+    fake.fail_rollback("rollback_routes");
+    assert!(restored.force_cancel("sharing-restart").await.is_err());
+    assert!(restored.inner.journal.exists());
+    *fake.rollback_fail.lock().unwrap() = None;
+    assert!(restored.force_cancel("sharing-restart").await.unwrap());
+    assert!(!restored.inner.journal.exists());
+}
+
+#[tokio::test]
+async fn gateway_wait_does_not_survive_restart_or_hide_an_owner_failure() {
+    let (fake, restored, _, directory, _) = sharing_fixture().await;
+    fake.missing_gateway.store(true, Ordering::SeqCst);
+    recover_before_manual_timer_ticks(&restored).await;
+    let reopened = RuntimeOverrideManager::load(directory.path(), &base_config())
+        .await
+        .unwrap();
+    let restarted =
+        RouterTransactionCoordinator::new(restored.manager(), reopened, Duration::from_secs(60));
+    let before = fake.events().len();
+    fake.fail_rollback("rollback_routes");
+    recover_before_manual_timer_ticks(&restarted).await;
+    assert!(fake.events()[before..]
+        .iter()
+        .any(|e| e == "rollback_routes"));
+    let before = fake.events().len();
+    assert!(!restarted.rollback_timeout_fired("sharing-restart").await);
+    assert!(fake.events()[before..]
+        .iter()
+        .any(|e| e == "rollback_routes"));
+    assert!(restarted.inner.journal.exists());
+}
+
+async fn sharing_restart(force: bool) {
+    let (fake, restored, reopened, directory, snapshot) = sharing_fixture().await;
     fake.fail_rollback("refresh_restored_dataplane");
     assert!(restored.recover().await.is_err());
     assert!(restored.inner.journal.exists());

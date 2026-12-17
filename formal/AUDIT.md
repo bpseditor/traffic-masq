@@ -13,6 +13,17 @@ the restored router does not claim any stopped interface and preserves its
 evidence. The control tests exercise both successful ordering and rejected
 overlap. This is a separate implementation obligation outside the proof.
 
+## Waiting for a sharing gateway
+
+A read-only gateway probe that finds the default route still missing counts
+as another failed recovery attempt. It keeps the journal and cannot authorize
+completion. The probe is enabled in memory only after all rollback hooks
+succeeded and route derivation failed before writes. An interrupted attempt,
+restart or manual request cannot use that hint to retire the transaction.
+The model abstracts the probe as a failed attempt. Rust tests check the
+absence of repeated owner callbacks, budget exhaustion, restart and gateway
+loss after a write.
+
 ## Final cancellation correspondence
 
 A final cancellation uses the existing manual retry and restoration steps.

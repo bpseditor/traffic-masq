@@ -56,6 +56,9 @@ pub fn classify(error: &anyhow::Error) -> FailureKind {
             _ => FailureKind::Unknown,
         };
     }
+    if error.is::<WaitingForGateway>() {
+        return FailureKind::Transient;
+    }
     for cause in error.chain() {
         if let Some(failure) = cause.downcast_ref::<Failure>() {
             return failure.kind;
@@ -167,12 +170,20 @@ enum Phase {
     Stopped,
 }
 
+/// Only the derived sharing refresh failed, before it changed routing.
+#[derive(Debug, thiserror::Error)]
+#[error("Snapshot restored, waiting for the WAN gateway")]
+pub(super) struct WaitingForGateway;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Control {
     version: u32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     final_pass: bool,
+    // A restart invalidates runtime progress even if the journal still matches.
+    #[serde(skip)]
+    waiting_for_gateway: bool,
     journal_digest: Vec<u8>,
     phase: Phase,
     attempts: u32,
@@ -252,6 +263,7 @@ impl RecoveryState {
         let mut control = Control {
             version: 1,
             final_pass: false,
+            waiting_for_gateway: false,
             journal_digest: digest(journal).await?,
             phase: Phase::Attempting,
             attempts: 0,
@@ -453,6 +465,7 @@ impl RecoveryState {
         let control = Control {
             version: 1,
             final_pass: false,
+            waiting_for_gateway: false,
             journal_digest: digest(journal).await.unwrap_or_default(),
             phase: Phase::Stopped,
             attempts: 0,
@@ -624,6 +637,17 @@ impl RecoveryState {
         final_pass: bool,
         work: F,
     ) -> Result<T> {
+        self.run_with_gateway_probe(journal, manual, final_pass, |_| work)
+            .await
+    }
+
+    pub(super) async fn run_with_gateway_probe<T, F: Future<Output = Result<T>>>(
+        &self,
+        journal: &Path,
+        manual: bool,
+        final_pass: bool,
+        work: impl FnOnce(bool) -> F,
+    ) -> Result<T> {
         let mut previous = match self.load(journal).await {
             Ok(previous) => previous,
             Err(error) => {
@@ -631,6 +655,7 @@ impl RecoveryState {
                 let control = Control {
                     version: 1,
                     final_pass: false,
+                    waiting_for_gateway: false,
                     journal_digest: digest(journal).await.unwrap_or_default(),
                     phase: Phase::Stopped,
                     attempts: MAX_ATTEMPTS,
@@ -694,6 +719,7 @@ impl RecoveryState {
             _ => Control {
                 version: 1,
                 final_pass: false,
+                waiting_for_gateway: false,
                 journal_digest: digest(journal).await?,
                 phase: Phase::Ready,
                 attempts: 0,
@@ -719,6 +745,8 @@ impl RecoveryState {
             control.version = 2;
             control.final_pass = true;
         }
+        let probe_gateway = !manual && control.waiting_for_gateway;
+        control.waiting_for_gateway = false;
         control.attempts += 1;
         control.phase = Phase::Attempting;
         let mut guard = AttemptGuard {
@@ -748,7 +776,7 @@ impl RecoveryState {
                 "recovery budget expired before runtime execution",
             ))
         } else {
-            match tokio::time::timeout(ATTEMPT_TIMEOUT.min(remaining), work).await {
+            match tokio::time::timeout(ATTEMPT_TIMEOUT.min(remaining), work(probe_gateway)).await {
                 Ok(result) => result,
                 Err(_) => Err(failure(
                     FailureKind::Unknown,
@@ -763,6 +791,7 @@ impl RecoveryState {
                 Ok(value)
             }
             Err(error) => {
+                control.waiting_for_gateway = error.is::<WaitingForGateway>();
                 control.failure_kind = classify(&error);
                 control.last_error = format!("{error:#}");
                 control.phase = if !final_pass

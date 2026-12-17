@@ -513,7 +513,15 @@ impl<L: NetworkProvider + 'static> Backend<L> {
                     let state = desired(backend.network.as_ref(), &config).await?;
                     restore(backend.network.as_ref(), &state).await?;
                     anyhow::ensure!(
-                        current(backend.network.as_ref(), &config).await?,
+                        // A missing gateway after writes cannot authorize deferring
+                        // restoration. Only the initial derivation is side-effect free.
+                        current(backend.network.as_ref(), &config).await.map_err(|error| {
+                            if error.is::<SharingUnavailable>() {
+                                anyhow::anyhow!("sharing verification failed after routing changes: {error:#}")
+                            } else {
+                                error
+                            }
+                        })?,
                         "sharing routing changed during apply"
                     );
                     Ok(())
