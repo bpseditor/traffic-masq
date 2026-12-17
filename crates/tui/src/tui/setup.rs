@@ -205,7 +205,7 @@ pub(super) async fn key(app: &mut TuiApp, key: KeyCode, client: &ApiClient) {
             guide.uplink = None;
             guide.output = None;
         }
-        KeyCode::Esc | KeyCode::F(2) => guide.open = false,
+        KeyCode::Esc | KeyCode::Char('g') | KeyCode::F(2) => guide.open = false,
         KeyCode::Enter => {
             let goal = &GOALS[guide.goal];
             if let Some(i) = guide.step {
@@ -432,9 +432,9 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, app: &mut TuiApp) {
     {
         "Use separate input and output links. Check the second Ethernet adapter."
     } else if guide.step.is_some() {
-        "After each step, return with F2 and select the next one."
+        "After each step, return with g and select the next one."
     } else {
-        "Open this guide again with F2 from the dashboard."
+        "Open this guide again with g from the dashboard."
     };
     frame.render_widget(
         Paragraph::new(hint)
@@ -450,7 +450,7 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, app: &mut TuiApp) {
     let rect = row(19, 1);
     frame.render_widget(
         Paragraph::new(format!(
-            "{back}     ↑/↓ Select     Enter or click to open     F2 Close"
+            "{back}     ↑/↓ Select     Enter or click to open     g Close"
         )),
         rect,
     );

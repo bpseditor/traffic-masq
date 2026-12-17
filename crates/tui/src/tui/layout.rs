@@ -179,7 +179,7 @@ pub(crate) fn render_header(
     frame.render_widget(block, area);
 
     if super::setup::available(app, direct) {
-        let label = " F2 Setup ";
+        let label = " g Setup ";
         let width = label.len() as u16;
         let rect = Rect::new(area.right() - width - 2, area.y, width, 1);
         frame.render_widget(
@@ -424,6 +424,9 @@ pub(crate) fn screen_help_pairs(screen: Screen) -> Vec<(&'static str, &'static s
         ],
         Screen::Dashboard => vec![
             ("p", "pending"),
+            ("i", "ports"),
+            ("d", "DHCP"),
+            ("s", "sharing"),
             ("1/2/Tab", "view"),
             ("PgUp/Dn", "stats scroll"),
             ("↑/↓", "interface"),

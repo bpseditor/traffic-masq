@@ -109,6 +109,8 @@ pub(super) struct SettingsUiState {
 
 #[derive(Default)]
 pub(super) struct DashboardUiState {
+    pub(super) sharing_revision: Option<u64>,
+    pub(super) saved_rules: Option<Vec<traffic_masq_protocol::ForwardingConfigView>>,
     pub(super) dashboard_pane: dashboard::DashboardPane,
     pub(super) dashboard_statistics_index: usize,
     pub(super) traffic: HashMap<u32, dashboard::TrafficHistory>,

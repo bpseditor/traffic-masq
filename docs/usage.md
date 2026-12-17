@@ -192,7 +192,7 @@ no default password.
 
 After local password creation, **Setup** offers Ethernet to Wi-Fi, Wi-Fi to
 Ethernet, VPN gateway and wired router guides. Monitoring opens dashboard
-statistics. Manual configuration opens the dashboard. Use F2 on the local
+statistics. Manual configuration opens the dashboard. Use **g** on the local
 dashboard to reopen the guide. It remembers your current step during this
 session. Select steps with Up/Down, click a row or press Enter to open it.
 On interface steps, Left/Right or a click on the focus row chooses which link
@@ -1013,6 +1013,14 @@ The API uses `managed` for ownership and `allow_management_change` for confirmat
 Test configuration changes on a separate Linux host before production use.
 
 ### Dashboard and convergence diagnostics
+
+The dashboard shows the lowest-metric IPv4 default route in the main table
+and up to two saved sharing rules. The count beside them covers additional
+rules. These settings alone do not verify Internet connectivity.
+Press **s** to inspect sharing, **p** to review pending changes or **g** to
+open the local setup guide. Select an interface and press **i** to inspect
+it or **d** to open its DHCP server settings in the list. Direct mode
+only supports inspection of local interfaces.
 
 The dashboard's **Interfaces stat** panel shows link activity and
 `traffic-masq:on/off/?` (managed, unmanaged, or ownership unavailable).
