@@ -5,6 +5,14 @@ implementation shipped alongside this formalization. It is a manual
 correspondence audit backed by executable Rust regression tests and Lean
 counterexample traces; it is not an extracted proof of Rust correctness.
 
+## Independent stopped scopes
+
+A manual router restore can take a step while disjoint interface scopes
+stutter. The Lean model covers one scope. The Rust coordinator checks that
+the restored router does not claim any stopped interface and preserves its
+evidence. The control tests exercise both successful ordering and rejected
+overlap. This is a separate implementation obligation outside the proof.
+
 ## Final cancellation correspondence
 
 A final cancellation uses the existing manual retry and restoration steps.

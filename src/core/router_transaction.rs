@@ -1,5 +1,7 @@
 pub use traffic_masq_protocol::CoordinatorStatus;
 
+mod scope;
+
 use crate::core::mutation::NetworkMutationGate;
 use crate::core::recovery_control;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -74,6 +76,10 @@ pub struct StalePlanError;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[error("no router transaction is pending")]
 pub struct NoPendingTransactionError;
+
+#[derive(Debug, thiserror::Error)]
+#[error("Recovery blocked: {0}")]
+pub(crate) struct RecoveryConflict(String);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoordinatorView {
@@ -994,15 +1000,9 @@ impl RouterTransactionCoordinator {
                 | RollbackTrigger::ForceCancel
         );
         if manual {
-            self.recovery().check_rollback_scope(
-                self.inner
-                    .overrides
-                    .path()
-                    .parent()
-                    .expect("state directory"),
-                None,
-                &self.inner.journal,
-            )?;
+            self.admit_recovery(state, trigger)
+                .await
+                .map_err(|error| RecoveryConflict(format!("{error:#}")))?;
         }
         let recovery_desired = match &*state {
             CoordinatorState::RollbackFailed(failure) => failure.recovery_desired.clone(),
@@ -1146,6 +1146,21 @@ impl RouterTransactionCoordinator {
     ) -> Result<bool> {
         self.recovery()
             .run_attempt(&self.inner.journal, manual, final_pass, async {
+                // Startup and timers never infer permission from a second journal.
+                if !manual {
+                    self.recovery()
+                        .check_rollback_scope(
+                            self.inner.journal.parent().expect("state directory"),
+                            None,
+                            &self.inner.journal,
+                        )
+                        .map_err(|error| {
+                            recovery_control::failure(
+                                recovery_control::FailureKind::Conflict,
+                                format!("{error:#}"),
+                            )
+                        })?;
+                }
                 if let Some(desired) = recovery_desired {
                     self.inner
                         .manager

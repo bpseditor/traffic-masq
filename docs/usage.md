@@ -487,6 +487,10 @@ retry keeps the transaction and displays its error; returning to the list does
 not cancel or discard recovery. If the commit outcome is unknown, only Back is
 available until durable recovery is resolved.
 
+If router and interface recovery have both stopped, try **Router / VPN**
+first. The daemon checks the dependencies before restoring the router.
+After it settles, the other pending rows can be handled individually.
+
 While waiting for confirmation, **r** requests immediate rollback. After a
 failed rollback, press **c** or click **Force cancel** on the recovery screen.
 The dialog defaults to returning without action. Select **Force cancel** with

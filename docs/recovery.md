@@ -481,6 +481,20 @@ Safe response:
 5. Recovery is complete when the coordinator returns to `idle` and new router
    transactions are admitted again.
 
+#### More than one stopped transaction
+
+If a router and an interface are both stopped, open **Dashboard → p** and
+select **Router / VPN** first. Interface convergence waits for the router
+to settle. Use **Retry rollback** after repairing the reported cause. The
+daemon checks whether it can restore the router independently. After success
+the other entries stay visible. Review and restore each interface separately.
+
+The daemon keeps the records separate. It refuses to proceed when both
+restorations require the same interface, when ownership or storage is
+uncertain, or when a shared service cannot be isolated. Force cancellation
+uses the same checks. Keep both journals and resolve the reported dependency.
+Do not delete a journal to change the order.
+
 #### Force cancellation after rollback failure
 
 Open **Dashboard → p → transaction → Enter** and press **c**. Confirm only
