@@ -49,15 +49,20 @@ impl ControlService {
                             .join(format!("{interface}.json"))
                     })
                 }
-                Request::RouterRollback { .. } | Request::ForceCancelRouter { .. } => Some(
-                    self.config
-                        .runtime
-                        .state_dir
-                        .join("router-transaction.json"),
-                ),
                 _ => None,
             };
             let admitted = match retry_journal {
+                // The coordinator validates the exact retry scope against the
+                // pinned snapshot under its state lock and our execution gate.
+                None if matches!(
+                    &request,
+                    Request::RouterRollback { .. } | Request::ForceCancelRouter { .. }
+                ) =>
+                {
+                    self.overrides
+                        .recovery()
+                        .check_commit(&self.config.runtime.state_dir)
+                }
                 Some(path) => self.overrides.recovery().check_rollback_scope(
                     &self.config.runtime.state_dir,
                     scope,

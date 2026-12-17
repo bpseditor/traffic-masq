@@ -612,6 +612,10 @@ where
         self.adopt(desired).await;
     }
 
+    async fn recovery_owners(&self) -> Option<Vec<String>> {
+        Some(self.owned_interfaces().await)
+    }
+
     async fn retain_router_interfaces(&self, interfaces: &[String]) {
         self.retain(interfaces).await;
     }

@@ -501,6 +501,12 @@ pub trait RouterSubsystems: Send + Sync {
     /// keeps no such record.
     async fn retain_router_interfaces(&self, _interfaces: &[String]) {}
 
+    /// Include owners used by cleanup even when an optional link is absent.
+    /// Providers without a complete inventory cannot claim isolation.
+    async fn recovery_owners(&self) -> Option<Vec<String>> {
+        None
+    }
+
     /// Capture recovery state for the subsystems affected by the desired router intent.
     async fn snapshot_for(&self, desired: &RouterDesired) -> Result<RouterSnapshot>;
 
@@ -794,6 +800,13 @@ impl RouterManager {
 
     pub async fn preflight(&self, desired: &RouterDesired) -> Result<()> {
         self.subsystems.preflight(desired).await
+    }
+
+    pub(super) async fn recovery_owners(&self) -> Result<Vec<String>> {
+        self.subsystems
+            .recovery_owners()
+            .await
+            .ok_or_else(|| anyhow::anyhow!("router ownership scope unavailable"))
     }
 
     pub async fn retain_router_interfaces(&self, interfaces: &[String]) {

@@ -518,8 +518,18 @@ impl RecoveryState {
         interface: Option<&str>,
         except: Option<&Path>,
     ) -> Result<()> {
+        self.check_runtime_excluding(root, interface, except, &[])
+    }
+
+    pub(super) fn check_runtime_excluding(
+        &self,
+        root: &Path,
+        interface: Option<&str>,
+        except: Option<&Path>,
+        independent: &[PathBuf],
+    ) -> Result<()> {
         for path in self.stopped_journals(root) {
-            if except == Some(path.as_path()) {
+            if except == Some(path.as_path()) || independent.contains(&path) {
                 continue;
             }
             let scoped = path.parent() == Some(root.join("interface-transactions").as_path());
@@ -530,6 +540,35 @@ impl RecoveryState {
                 anyhow::bail!("state=recovery_required; journal={}; automatic recovery stopped; explicit retry required", path.display());
             }
         }
+        Ok(())
+    }
+
+    /// A scope decision cannot be based on a replaced journal or just a filename.
+    pub(super) async fn verify_stopped_snapshot(&self, journal: &Path, bytes: &[u8]) -> Result<()> {
+        let expected = Sha256::digest(bytes).to_vec();
+        let path = control_path(journal);
+        anyhow::ensure!(
+            crate::atomic_file::regular_file_exists(&path)?,
+            "missing recovery decision"
+        );
+        let control: Control = serde_json::from_slice(&tokio::fs::read(path).await?)?;
+        let matches = |c: &Control| {
+            c.phase == Phase::Stopped
+                && c.journal_digest == expected
+                && matches!((c.version, c.final_pass), (1, false) | (2, true))
+        };
+        anyhow::ensure!(
+            matches(&control)
+                && self
+                    .inner
+                    .control
+                    .controls
+                    .lock()
+                    .expect("recovery control lock")
+                    .get(journal)
+                    .is_some_and(matches),
+            "recovery scope changed; reload recovery state"
+        );
         Ok(())
     }
 

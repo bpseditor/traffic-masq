@@ -110,6 +110,9 @@ impl RouterSubsystems for FakeRouterSubsystems {
             requires_apply: true,
         })
     }
+    async fn recovery_owners(&self) -> Option<Vec<String>> {
+        Some(Vec::new())
+    }
     async fn snapshot_for(&self, _: &RouterDesired) -> Result<RouterSnapshot> {
         Ok(fake_router_snapshot())
     }

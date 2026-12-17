@@ -199,6 +199,10 @@ impl ProvisioningSecretTransactionStore {
         )
     }
 
+    pub(super) fn journal_present(&self) -> Result<bool> {
+        Ok(crate::atomic_file::regular_file_exists(&self.journal)?)
+    }
+
     async fn load(&self) -> Result<Option<ProvisioningSecretJournal>> {
         let Some(bytes) = self.load_pending_bytes().await? else {
             return Ok(None);

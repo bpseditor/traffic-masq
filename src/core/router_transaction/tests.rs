@@ -250,6 +250,16 @@ impl RouterSubsystems for FakeSubsystems {
             requires_apply: true,
         })
     }
+    async fn recovery_owners(&self) -> Option<Vec<String>> {
+        Some(
+            self.retained
+                .lock()
+                .unwrap()
+                .last()
+                .cloned()
+                .unwrap_or_default(),
+        )
+    }
     async fn retain_router_interfaces(&self, interfaces: &[String]) {
         self.retained.lock().unwrap().push(interfaces.to_vec());
     }
@@ -2414,4 +2424,95 @@ async fn missing_sharing_gateway_defers_repair_before_journal_and_keeps_admissio
     coordinator.reconcile_dataplane(desired).await.unwrap();
     assert_eq!(coordinator.last_applied_revision(), Some(1));
     assert_eq!(overrides.committed_revision().await, 1);
+}
+
+#[tokio::test]
+async fn separate_recovery_refuses_overlap_unknown_ownership_and_changed_evidence() {
+    for case in [
+        "candidate",
+        "runtime",
+        "ownership",
+        "corrupt",
+        "replaced",
+        "commit",
+        "secret",
+    ] {
+        let fake = FakeSubsystems::new();
+        let (original, overrides, dir) = coordinator_with(fake.clone()).await;
+        let plan = original
+            .plan(build_candidate(&overrides).await)
+            .await
+            .unwrap();
+        let token = original.apply(plan).await.unwrap();
+        original.inner.timer_epoch.fetch_add(1, Ordering::SeqCst);
+        let reopened = RuntimeOverrideManager::load(dir.path(), &base_config())
+            .await
+            .unwrap();
+        let restored = RouterTransactionCoordinator::new(
+            original.manager(),
+            reopened,
+            Duration::from_secs(60),
+        );
+        let recovery = restored.recovery();
+        let root = dir.path();
+        let store =
+            crate::state::private_store::PrivateJsonDirectory::open(root, "interface-transactions")
+                .unwrap();
+        let name = if case == "candidate" { "lan0" } else { "lan2" };
+        let path = store.directory().join(format!("{name}.json"));
+        let mut bytes = serde_json::to_vec(&serde_json::json!({
+            "version":3,"token":"other", "snapshot":{"name":name,"was_up":false,"ipv4_addresses":[]}
+        }))
+        .unwrap();
+        if case == "corrupt" {
+            bytes = b"invalid".to_vec();
+        }
+        store.write(name, &bytes).unwrap();
+        recovery
+            .stop(
+                &path,
+                recovery_control::FailureKind::Transient,
+                "unavailable",
+            )
+            .await
+            .unwrap();
+        assert!(restored.recover().await.is_err());
+        assert!(recovery.stopped(&restored.inner.journal));
+        match case {
+            "runtime" => fake.retained.lock().unwrap().push(vec![name.into()]),
+            "ownership" => {
+                recovery.block_interface_nonretryable(root, name, &path, "foreign owner".into())
+            }
+            "replaced" => {
+                bytes.push(b' ');
+                store.write(name, &bytes).unwrap();
+            }
+            "commit" => recovery.fence_commit(root, "ambiguous".into()),
+            "secret" => restored
+                .provisioning_secrets()
+                .stage(std::collections::BTreeMap::from([(
+                    name.into(),
+                    (crate::wifi::store::WifiCredentialRole::Ap, None),
+                )]))
+                .await
+                .unwrap(),
+            _ => {}
+        }
+        let attempts = recovery.progress(&restored.inner.journal).unwrap().attempts;
+        assert!(
+            restored.rollback_with_token(&token).await.is_err(),
+            "{case}"
+        );
+        assert!(restored.force_cancel(&token).await.is_err(), "{case}");
+        assert_eq!(
+            attempts,
+            recovery.progress(&restored.inner.journal).unwrap().attempts
+        );
+        assert!(restored.inner.journal.is_file());
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+        assert!(
+            !fake.events().iter().any(|e| e.starts_with("rollback_")),
+            "{case}"
+        );
+    }
 }

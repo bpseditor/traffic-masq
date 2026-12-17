@@ -18,6 +18,32 @@ use crate::core::recovery_control;
 use crate::dhcp::supervisor::{DhcpServiceSpec, DhcpSupervisor};
 use crate::wifi::secret::WifiPassphraseUpdate;
 
+/// Validate an interface stop without importing it, changing intent or
+/// touching credentials. Secret recovery must stay exclusive.
+pub(super) async fn verify_isolated_stop(
+    recovery: &crate::core::recovery::RecoveryState,
+    root: &std::path::Path,
+    name: &str,
+) -> Result<()> {
+    let store = journal::open_interface_recovery_store(root).await?;
+    let path = store.directory().join(format!("{name}.json"));
+    let name = name.to_owned();
+    let bytes = tokio::task::spawn_blocking(move || store.read(&name)).await??;
+    let bytes = zeroize::Zeroizing::new(
+        bytes.ok_or_else(|| anyhow::anyhow!("interface recovery journal missing"))?,
+    );
+    recovery.verify_stopped_snapshot(&path, &bytes).await?;
+    let record: journal::InterfaceJournal = serde_json::from_slice(&bytes)?;
+    anyhow::ensure!(
+        record.version == 3
+            && !record.token.is_empty()
+            && path.file_stem() == Some(std::ffi::OsStr::new(&record.snapshot.name))
+            && record.secret.is_none(),
+        "cannot isolate interface recovery with unknown ownership or credentials"
+    );
+    Ok(())
+}
+
 mod apply;
 mod credentials;
 mod journal;

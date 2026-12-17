@@ -42,6 +42,36 @@ impl SharingRoutingSnapshot {
         self.routes.is_empty() && self.rules.is_empty()
     }
 
+    /// Names referenced by saved sharing routes and selectors. Never infer
+    /// independence from a missing binding or a rule we cannot safely replay.
+    pub fn recovery_interfaces(&self) -> Result<BTreeSet<String>> {
+        let mut names = BTreeSet::new();
+        for route in &self.routes {
+            anyhow::ensure!(
+                is_reserved_table(route.table) && route.protocol == PROTOCOL,
+                "unsafe sharing route snapshot"
+            );
+            let index = route
+                .output_interface_index
+                .context("missing sharing route interface")?;
+            names.insert(
+                self.interfaces
+                    .get(&index)
+                    .context("unknown sharing route binding")?
+                    .clone(),
+            );
+        }
+        for rule in &self.rules {
+            anyhow::ensure!(owned_rule(rule), "unsafe sharing rule snapshot");
+            names.insert(
+                rule.input_interface
+                    .clone()
+                    .context("missing sharing selector interface")?,
+            );
+        }
+        Ok(names)
+    }
+
     fn canonicalize(&mut self) {
         self.routes
             .sort_by_key(|r| (r.table, r.gateway.is_some(), r.destination, r.metric));

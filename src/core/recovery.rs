@@ -740,7 +740,7 @@ impl RecoveryState {
     }
 
     pub fn check_scope(&self, root: &Path, interface: Option<&str>) -> Result<()> {
-        self.check_scope_inner(root, interface, None)
+        self.check_scope_inner(root, interface, None, &[])
     }
 
     /// An explicit retry may bypass only its own transaction stop, never an
@@ -751,7 +751,18 @@ impl RecoveryState {
         interface: Option<&str>,
         journal: &Path,
     ) -> Result<()> {
-        self.check_scope_inner(root, interface, Some(journal))
+        self.check_scope_inner(root, interface, Some(journal), &[])
+    }
+
+    /// Only a router rollback with an independently verified interface set can
+    /// take this path. Cleanup and foreign ownership blocks are always global.
+    pub(super) fn check_router_retry(&self, root: &Path, independent: &[PathBuf]) -> Result<()> {
+        self.check_scope_inner(
+            root,
+            None,
+            Some(&root.join("router-transaction.json")),
+            independent,
+        )
     }
 
     fn check_scope_inner(
@@ -759,9 +770,10 @@ impl RecoveryState {
         root: &Path,
         interface: Option<&str>,
         retry: Option<&Path>,
+        independent: &[PathBuf],
     ) -> Result<()> {
         self.check_commit(root)?;
-        self.check_runtime_except(root, interface, retry)?;
+        self.check_runtime_excluding(root, interface, retry, independent)?;
         let cleanup = self
             .inner
             .pending
@@ -782,7 +794,7 @@ impl RecoveryState {
                     .join("interface-transactions")
                     .join(format!("{name}.json"));
                 if block.retry_transaction
-                    && retry == Some(journal.as_path())
+                    && (retry == Some(journal.as_path()) || independent.contains(&journal))
                     && self.stopped(&journal)
                 {
                     continue;
