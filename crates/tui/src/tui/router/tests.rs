@@ -1811,4 +1811,21 @@ async fn router_confirmation_describes_escape_and_rollback_separately() {
     handle_router_pending_key(&mut app, KeyCode::Esc, &client).await;
     assert_eq!(app.screen, Screen::Router);
     assert!(app.router_ui.router_pending.is_some());
+    assert!(text.contains("r: cancel changes now"));
+    for (width, height) in [(80, 24), (40, 10)] {
+        app.screen = Screen::RouterPending;
+        let mock = crate::tui::test_api::mock(vec![Response::Error {
+            message: "unavailable".into(),
+        }])
+        .await;
+        let mut term =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+        term.draw(|frame| crate::tui::render(frame, &mut app, false))
+            .unwrap();
+        crate::tui::handle_key(&mut app, KeyCode::Char('r'), &mock.client, false).await;
+        let calls = mock.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].body["type"], "router_rollback");
+        assert!(app.router_ui.router_pending.is_some());
+    }
 }

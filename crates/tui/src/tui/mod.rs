@@ -1662,11 +1662,12 @@ fn render(frame: &mut ratatui::Frame<'_>, app: &mut TuiApp, direct: bool) {
             return;
         }
         if let Some(deadline) = pending_deadline(app) {
-            let rollback_hint = if app.screen == Screen::PendingChange {
-                "\nr: rollback"
-            } else {
-                ""
-            };
+            let rollback_hint =
+                if matches!(app.screen, Screen::PendingChange | Screen::RouterPending) {
+                    "\nr: rollback"
+                } else {
+                    ""
+                };
             frame.render_widget(
                 Paragraph::new(format!(
                     "Rollback in {}s\nEnter: commit{rollback_hint}\nEsc: back\nQ: exit (timer continues)",
@@ -1848,7 +1849,8 @@ async fn handle_key(app: &mut TuiApp, key: KeyCode, client: &ApiClient, direct: 
         if !direct
             && (app.confirmation.pending.is_some() || app.router_ui.router_pending.is_some())
             && (matches!(key, KeyCode::Enter | KeyCode::Esc)
-                || (app.screen == Screen::PendingChange && key == KeyCode::Char('r')))
+                || (matches!(app.screen, Screen::PendingChange | Screen::RouterPending)
+                    && key == KeyCode::Char('r')))
         {
             app.confirmation.pending_focus = 0;
             match app.screen {
