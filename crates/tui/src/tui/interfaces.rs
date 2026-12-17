@@ -1189,6 +1189,13 @@ pub(crate) fn render_pending(frame: &mut ratatui::Frame<'_>, area: Rect, app: &m
                 *action as usize,
             ));
         }
+        if change.can_rollback() {
+            buttons.push(Line::from("  [Force cancel] (c)"));
+            app.ui.buttons.push((
+                Rect::new(chunks[1].x, chunks[1].y + 2, 16, 1).intersection(chunks[1]),
+                3,
+            ));
+        }
         frame.render_widget(Paragraph::new(buttons), chunks[1]);
         return;
     }
@@ -2194,20 +2201,27 @@ pub(crate) async fn handle_pending_key(app: &mut TuiApp, key: KeyCode, client: &
     }
     match key {
         KeyCode::Enter => match actions[index] {
-            PendingAction::Confirm => finish_pending(app, client, true).await,
-            PendingAction::Rollback => finish_pending(app, client, false).await,
+            PendingAction::Confirm => finish_pending(app, client, true, false).await,
+            PendingAction::Rollback => finish_pending(app, client, false, false).await,
             PendingAction::Back => app.screen = app.confirmation.pending_return_screen,
         },
         KeyCode::Esc => app.screen = app.confirmation.pending_return_screen,
         KeyCode::Char('b') => {
             app.screen = app.confirmation.pending_return_screen;
         }
-        KeyCode::Char('r') if change.can_rollback() => finish_pending(app, client, false).await,
+        KeyCode::Char('r') if change.can_rollback() => {
+            finish_pending(app, client, false, false).await
+        }
         _ => {}
     }
 }
 
-async fn finish_pending(app: &mut TuiApp, client: &ApiClient, commit: bool) {
+pub(super) async fn finish_pending(
+    app: &mut TuiApp,
+    client: &ApiClient,
+    commit: bool,
+    final_pass: bool,
+) {
     let Some(change) = &app.confirmation.pending else {
         app.screen = app.confirmation.pending_return_screen;
         return;
@@ -2243,7 +2257,11 @@ async fn finish_pending(app: &mut TuiApp, client: &ApiClient, commit: bool) {
             return;
         }
     }
-    let request = if commit {
+    let request = if final_pass {
+        Request::ForceCancelNetworkChange {
+            token: token.clone(),
+        }
+    } else if commit {
         Request::CommitNetworkChange {
             token: token.clone(),
         }

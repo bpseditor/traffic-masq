@@ -1342,6 +1342,7 @@ async fn handle_mouse(app: &mut TuiApp, mouse: MouseEvent, client: &ApiClient, d
             {
                 focus_action_slot(app, slot);
                 let key = match (app.screen, slot) {
+                    (Screen::RouterPending | Screen::PendingChange, 3) => KeyCode::Char('c'),
                     (Screen::Preview | Screen::RouterPlan, 1) => KeyCode::Esc,
                     (Screen::RouterPending, 1)
                         if app
@@ -1599,6 +1600,9 @@ async fn handle_key_event(app: &mut TuiApp, key: KeyEvent, client: &ApiClient, d
     if app.guide.open && !key.modifiers.is_empty() && key.modifiers != KeyModifiers::SHIFT {
         return;
     }
+    if app.confirmation.force_cancel.is_some() && key.modifiers.contains(KeyModifiers::CONTROL) {
+        return;
+    }
     if key.modifiers == KeyModifiers::CONTROL && app.ui.input_enabled {
         match key.code {
             KeyCode::Char('k') => app.help_open = !app.help_open,
@@ -1646,6 +1650,25 @@ fn render(frame: &mut ratatui::Frame<'_>, app: &mut TuiApp, direct: bool) {
     let area = frame.area();
     frame.render_widget(ratatui::widgets::Clear, area);
     app.ui = UiLayout::default();
+    if app.confirmation.force_cancel.is_some() {
+        if area.width < MIN_TERMINAL_WIDTH || area.height < MIN_TERMINAL_HEIGHT {
+            frame.render_widget(Paragraph::new("Resize to confirm. Esc: back"), area);
+            return;
+        }
+        app.ui.input_enabled = true;
+        app.ui.content_area = Some(area);
+        confirmation::current(app)
+            .expect("force cancel dialog")
+            .render_with_back(
+                frame,
+                area,
+                &mut app.ui,
+                app.confirmation.confirmation_focus,
+                app.confirmation.confirmation_scroll,
+                "Back",
+            );
+        return;
+    }
     if area.width < MIN_TERMINAL_WIDTH || area.height < MIN_TERMINAL_HEIGHT {
         let recovery_hint = app.confirmation.pending.as_ref().filter(|change| !change.can_commit()).map(|change| {
             if change.can_rollback() { "Rollback recovery required. Enter: retry rollback. Esc: back. Q: exit." }
@@ -1846,6 +1869,12 @@ fn focus_action_slot(app: &mut TuiApp, slot: usize) {
 
 async fn handle_key(app: &mut TuiApp, key: KeyCode, client: &ApiClient, direct: bool) {
     if !app.ui.input_enabled {
+        if app.confirmation.force_cancel.is_some() {
+            if key == KeyCode::Esc {
+                app.confirmation.force_cancel = None;
+            }
+            return;
+        }
         if !direct
             && (app.confirmation.pending.is_some() || app.router_ui.router_pending.is_some())
             && (matches!(key, KeyCode::Enter | KeyCode::Esc)
@@ -1944,6 +1973,31 @@ async fn handle_key(app: &mut TuiApp, key: KeyCode, client: &ApiClient, direct: 
         app.confirmation.confirmation_scroll = 0;
         key
     };
+
+    if let Some(target) = app.confirmation.force_cancel.take() {
+        app.confirmation.confirmation_focus = 0;
+        app.confirmation.confirmation_scroll = 0;
+        if !direct && key == KeyCode::Enter {
+            if confirmation::recovery_target(app).as_ref() != Some(&target) {
+                app.push_message(
+                    LogLevel::Warn,
+                    "Recovery changed. Reopen pending transactions.",
+                );
+            } else if app.screen == Screen::RouterPending {
+                router::finish_router_pending(app, client, false, true).await;
+            } else {
+                interfaces::finish_pending(app, client, false, true).await;
+            }
+        }
+        return;
+    }
+    if !direct && key == KeyCode::Char('c') {
+        if let Some(target) = confirmation::recovery_target(app) {
+            app.confirmation.force_cancel = Some(target);
+            app.confirmation.confirmation_focus = 1;
+            return;
+        }
+    }
 
     // Forms and simple lists share forward/backward focus navigation. Screens
     // with separate panes handle Tab themselves so it skips the whole list.

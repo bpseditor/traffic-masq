@@ -481,6 +481,34 @@ Safe response:
 5. Recovery is complete when the coordinator returns to `idle` and new router
    transactions are admitted again.
 
+#### Force cancellation after rollback failure
+
+Open **Dashboard → p → transaction → Enter** and press **c**. Confirm only
+when a final restoration attempt is appropriate. This action waits for the
+current writer and can interrupt connectivity. Esc returns without sending it.
+A changed transaction must be reviewed again.
+
+* A successful restoration retires the journal normally. The daemon keeps the
+  committed configuration. When a router reports deferred sharing, its saved
+  forwarding, firewall and route snapshot have been restored. The live link or
+  gateway needed to recompute sharing is unavailable. Check the uplink, wait
+  for reconciliation and verify a client can reach its destination.
+* Other failures keep the journal. An interface stop protects its own scope
+  and overlapping operations. Shared router state can still block every
+  network writer. Correct the reported problem, then explicitly retry. An
+  administrative shutdown that explicitly requests recovery may also retry.
+* A missing or changed journal, conflicting ownership, another overlapping
+  stop or an unknown commit outcome cannot be overridden. Never delete
+  recovery records to clear a stop. If a response is lost, reload the list
+  and inspect the transaction before requesting further work.
+
+Ordinary recovery writes version 1 of the digest-bound recovery control
+record. A final attempt writes version 2 with `final_pass=true` before work.
+Interrupted or failed final attempts remain stopped on startup, including
+interface recovery. Explicit retry starts the normal recovery policy again.
+Both versions are readable by this release. Older daemons reject version 2.
+Resolve outstanding recovery with this release before downgrading.
+
 ### TM-REC-208
 
 Invariant `router_journal_cleanup_pending`.

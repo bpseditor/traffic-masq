@@ -104,6 +104,7 @@ impl<Interface, Proposal> Request<Interface, Proposal> {
             Self::ApplyInterface { .. } => "apply_interface",
             Self::ApplyInterfaceEdit { .. } => "apply_interface_edit",
             Self::CommitNetworkChange { .. } => "commit_network_change",
+            Self::ForceCancelNetworkChange { .. } => "force_cancel_network_change",
             Self::RollbackNetworkChange { .. } => "rollback_network_change",
             Self::PendingNetworkChanges => "pending_network_changes",
             Self::RouterStatus => "router_status",
@@ -113,6 +114,7 @@ impl<Interface, Proposal> Request<Interface, Proposal> {
             Self::RouterPlan { .. } => "router_plan",
             Self::RouterApply { .. } => "router_apply",
             Self::RouterCommit { .. } => "router_commit",
+            Self::ForceCancelRouter { .. } => "force_cancel_router",
             Self::RouterRollback { .. } => "router_rollback",
             Self::RouterPendingTransaction => "router_pending_transaction",
             Self::ListRouteInventory { .. } => "list_route_inventory",
@@ -182,8 +184,10 @@ impl<Interface, Proposal> Request<Interface, Proposal> {
                 | Self::VpnAutoconnectFallback { .. }
                 | Self::CommitNetworkChange { .. }
                 | Self::RollbackNetworkChange { .. }
+                | Self::ForceCancelNetworkChange { .. }
                 | Self::RouterCommit { .. }
                 | Self::RouterRollback { .. }
+                | Self::ForceCancelRouter { .. }
         ) && matches!(
             self.policy().mutation,
             MutationKind::InterfaceTransaction | MutationKind::RouterTransaction
@@ -349,7 +353,7 @@ impl<Interface, Proposal> Request<Interface, Proposal> {
                 requires_idle_interfaces: false,
                 long_running: true,
             },
-            RollbackNetworkChange { .. } => RequestPolicy {
+            RollbackNetworkChange { .. } | ForceCancelNetworkChange { .. } => RequestPolicy {
                 administrator: true,
                 mutation: InterfaceTransaction,
                 recovery_interface: None,
@@ -402,14 +406,16 @@ impl<Interface, Proposal> Request<Interface, Proposal> {
                 requires_idle_interfaces: false,
                 long_running: true,
             },
-            RouterCommit { .. } | RouterRollback { .. } => RequestPolicy {
-                administrator: true,
-                mutation: RouterTransaction,
-                recovery_interface: None,
-                provisioning_recovery: true,
-                requires_idle_interfaces: false,
-                long_running: true,
-            },
+            RouterCommit { .. } | RouterRollback { .. } | ForceCancelRouter { .. } => {
+                RequestPolicy {
+                    administrator: true,
+                    mutation: RouterTransaction,
+                    recovery_interface: None,
+                    provisioning_recovery: true,
+                    requires_idle_interfaces: false,
+                    long_running: true,
+                }
+            }
         }
     }
 }
@@ -449,6 +455,23 @@ mod tests {
             assert!(writer.policy().needs_execution());
         }
         assert!(!Request::ResetSecuritySettings.policy().network_mutation());
+    }
+
+    #[test]
+    fn final_cancellation_keeps_rollback_authority_and_execution_policy() {
+        for (request, exclusive) in [
+            (
+                Request::ForceCancelNetworkChange { token: "t".into() },
+                false,
+            ),
+            (Request::ForceCancelRouter { token: "t".into() }, true),
+        ] {
+            let policy = request.policy();
+            assert!(policy.administrator && policy.long_running && policy.provisioning_recovery);
+            assert!(policy.needs_admission());
+            assert_eq!(policy.needs_execution(), exclusive);
+            assert!(!request.cancellable_apply());
+        }
     }
 
     #[test]

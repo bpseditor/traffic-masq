@@ -173,7 +173,7 @@ pub(crate) fn render_router(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mu
         }
         let recovery_hint = match recovery.operator_action.parse::<RecoveryAction>().ok() {
             Some(RecoveryAction::RetryRollback) => {
-                "Press r to retry rollback after repairing the reported cause"
+                "Press r to retry rollback or p on Dashboard to force cancel"
             }
             Some(RecoveryAction::AwaitCleanup) => {
                 "Cleanup retries automatically; press r to refresh recovery status"
@@ -494,9 +494,6 @@ pub(super) fn recovery_notice_text(
         "Recovery {} [{}]",
         notice.recovery_code, notice.invariant
     )];
-    if !notice.summary.is_empty() {
-        lines.push(format!("Reason: {}", notice.summary));
-    }
     if let Some(progress) = &notice.recovery_progress {
         lines.push(format!(
             "Recovery: {:?}, attempts {}/{}; {}",
@@ -510,14 +507,6 @@ pub(super) fn recovery_notice_text(
             }
         ));
     }
-    if !notice.blocked_operation.is_empty() {
-        lines.push(format!("Blocked: {}", notice.blocked_operation));
-    }
-    lines.push(format!("Required action: {}", notice.operator_action));
-    if !notice.operator_guidance.is_empty() {
-        lines.push(format!("  {}", notice.operator_guidance));
-    }
-
     let failure_limit = max_failures.unwrap_or(usize::MAX);
     for failure in notice.failures.iter().take(failure_limit) {
         lines.push(format!("  failure: {failure}"));
@@ -528,6 +517,17 @@ pub(super) fn recovery_notice_text(
             notice.failures.len() - failure_limit
         ));
     }
+    if !notice.summary.is_empty() {
+        lines.push(format!("Reason: {}", notice.summary));
+    }
+    if !notice.blocked_operation.is_empty() {
+        lines.push(format!("Blocked: {}", notice.blocked_operation));
+    }
+    lines.push(format!("Required action: {}", notice.operator_action));
+    if !notice.operator_guidance.is_empty() {
+        lines.push(format!("  {}", notice.operator_guidance));
+    }
+
     if !notice.runbook.is_empty() {
         lines.push(format!("Runbook: {}", notice.runbook));
     }

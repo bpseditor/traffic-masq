@@ -565,5 +565,6 @@ async fn dashboard_reports_router_rollback_failure_without_exposing_the_token() 
     super::super::pending_transactions::refresh(&mut app, &mock.client).await;
     let text = render_text(&mut app, 80, 24);
     assert!(text.contains("Router rollback failed"));
+    assert!(text.contains("Retry or force cancel"));
     assert!(!text.contains("private-token"));
 }

@@ -47,6 +47,10 @@ policy rules and interface names for restoration. Older readers reject version 4
 The sharing nftables ownership marker is now v2 (v1 is read for migration), so
 older binaries also refuse the new runtime table. Before downgrading, finish all
 transactions and remove sharing and port forwards with the newer daemon; preserve foreign VPN state.
+Recovery control records support version 1 for normal work and version 2 for
+explicit final cancellation. Version 2 requires the final-pass flag and binds
+the decision to the journal digest. Older readers reject it. Preserve all
+recovery evidence and finish recovery with a compatible reader before downgrade.
 Interface journals remain version 3 and provisioning secret journals remain version 2. Never downgrade with unresolved transactions.
 These independent schemas must not be edited by hand. If recovery
 fails, keep `router-transaction.json` and the state directory. Deleting them to

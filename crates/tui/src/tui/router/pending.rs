@@ -71,27 +71,40 @@ pub(crate) fn render_router_pending(frame: &mut ratatui::Frame<'_>, area: Rect, 
         None => theme::MUTED,
     };
 
-    let mut detail_lines = vec![
-        Line::styled(
-            if recovery_required {
-                format!("Recovery transaction: {}", view.token)
+    let mut detail_lines = Vec::new();
+    if view.commit_indeterminate() {
+        detail_lines.push(Line::from(
+            "Commit outcome unknown. Changes and rollback are blocked.",
+        ));
+    }
+    if let Some(recovery) = &view.recovery {
+        for (index, text) in recovery_notice_text(recovery, None).into_iter().enumerate() {
+            let style = if index == 0 {
+                Style::default().fg(theme::BAD).add_modifier(Modifier::BOLD)
             } else {
-                format!("Pending transaction: {}", view.token)
-            },
+                Style::default().fg(theme::WARN)
+            };
+            detail_lines.push(Line::styled(text, style));
+        }
+    } else if let Some(failures) = &view.rollback_failure {
+        detail_lines.push(Line::styled(
+            "Rollback failed. Router changes are blocked.",
+            Style::default().fg(theme::BAD),
+        ));
+        detail_lines.extend(failures.iter().cloned().map(Line::from));
+    } else {
+        detail_lines.push(Line::styled(
+            format!("Pending transaction: {}", view.token),
             Style::default()
                 .fg(theme::ACCENT)
                 .add_modifier(Modifier::BOLD),
-        ),
-        Line::from(if view.commit_indeterminate() {
-            "Commit outcome unknown; mutations and rollback are blocked".to_owned()
-        } else if recovery_required {
-            "Rollback failed; new router transactions are blocked".to_owned()
-        } else if let Some(remaining) = remaining {
+        ));
+        detail_lines.push(Line::from(if let Some(remaining) = remaining {
             format!("Applied temporarily — awaiting confirmation. Rollback in {remaining}s")
         } else {
             "Applied temporarily — awaiting confirmation. Rollback deadline unavailable".to_owned()
-        }),
-    ];
+        }));
+    }
     if let Some(vpn) = app
         .router_ui
         .router_pending_plan
@@ -112,17 +125,6 @@ pub(crate) fn render_router_pending(frame: &mut ratatui::Frame<'_>, area: Rect, 
         )));
     }
     detail_lines.extend(interface_lines);
-    if let Some(recovery) = &view.recovery {
-        detail_lines.push(Line::from(""));
-        for (index, text) in recovery_notice_text(recovery, None).into_iter().enumerate() {
-            let style = if index == 0 {
-                Style::default().fg(theme::BAD).add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(theme::WARN)
-            };
-            detail_lines.push(Line::styled(text, style));
-        }
-    }
 
     let block = panel(if recovery_required {
         "Router rollback recovery"
@@ -195,7 +197,7 @@ pub(crate) fn render_router_pending(frame: &mut ratatui::Frame<'_>, area: Rect, 
                 Style::default().fg(theme::MUTED),
             ),
             Line::styled(
-                "Up/Down or PgUp/PgDn scrolls diagnostics",
+                "[Force cancel] (c)    PgUp/PgDn: diagnostics",
                 Style::default().fg(theme::MUTED),
             ),
         ]
@@ -241,6 +243,10 @@ pub(crate) fn render_router_pending(frame: &mut ratatui::Frame<'_>, area: Rect, 
             1,
         ));
     } else if recovery_required {
+        app.ui.buttons.push((
+            Rect::new(chunks[2].x, chunks[2].y + 2, 14, 1).intersection(chunks[2]),
+            3,
+        ));
         app.ui.buttons.push((
             Rect::new(chunks[2].x, chunks[2].y, "[Retry rollback]".len() as u16, 1),
             0,
@@ -339,7 +345,7 @@ pub(crate) async fn handle_router_pending_key(app: &mut TuiApp, key: KeyCode, cl
                 .as_ref()
                 .is_some_and(|view| !view.recovery_required()) =>
         {
-            finish_router_pending(app, client, false).await;
+            finish_router_pending(app, client, false, false).await;
         }
         KeyCode::Enter => {
             let recovery_required = app
@@ -351,6 +357,7 @@ pub(crate) async fn handle_router_pending_key(app: &mut TuiApp, key: KeyCode, cl
                 app,
                 client,
                 !recovery_required && app.confirmation.pending_focus == 0,
+                false,
             )
             .await;
         }
@@ -361,7 +368,12 @@ pub(crate) async fn handle_router_pending_key(app: &mut TuiApp, key: KeyCode, cl
     }
 }
 
-async fn finish_router_pending(app: &mut TuiApp, client: &ApiClient, commit: bool) {
+pub(crate) async fn finish_router_pending(
+    app: &mut TuiApp,
+    client: &ApiClient,
+    commit: bool,
+    final_pass: bool,
+) {
     let Some(pending) = app.router_ui.router_pending.as_ref() else {
         app.screen = Screen::Router;
         return;
@@ -371,7 +383,9 @@ async fn finish_router_pending(app: &mut TuiApp, client: &ApiClient, commit: boo
         return;
     }
     let token = pending.token.clone();
-    let request = if commit {
+    let request = if final_pass {
+        Request::ForceCancelRouter { token }
+    } else if commit {
         Request::RouterCommit { token }
     } else {
         Request::RouterRollback { token }
@@ -383,6 +397,18 @@ async fn finish_router_pending(app: &mut TuiApp, client: &ApiClient, commit: boo
                 LogLevel::Info,
                 format!("Router changes applied and saved (revision {revision})"),
             );
+            app.router_ui.router_pending = None;
+            return_after_transaction(app, client).await;
+        }
+        Ok(Response::RouterCancelled { sharing_deferred }) if final_pass => {
+            if sharing_deferred {
+                app.push_message(
+                    LogLevel::Warn,
+                    "Change cancelled. Sharing will refresh when connectivity returns.",
+                );
+            } else {
+                app.push_message(LogLevel::Info, "Router change cancelled and restored");
+            }
             app.router_ui.router_pending = None;
             return_after_transaction(app, client).await;
         }
