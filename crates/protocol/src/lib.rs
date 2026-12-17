@@ -1398,6 +1398,9 @@ pub enum Request<Interface, Proposal> {
     RollbackNetworkChange {
         token: String,
     },
+    ForceCancelNetworkChange {
+        token: String,
+    },
     PendingNetworkChanges,
     RouterStatus,
     SharingDiagnostics {
@@ -1421,6 +1424,9 @@ pub enum Request<Interface, Proposal> {
         token: String,
     },
     RouterRollback {
+        token: String,
+    },
+    ForceCancelRouter {
         token: String,
     },
     RouterPendingTransaction,
@@ -1739,6 +1745,9 @@ pub enum Response {
         revision: u64,
     },
     RouterRolledBack,
+    RouterCancelled {
+        sharing_deferred: bool,
+    },
     RouterPendingTransaction {
         /// Advisory wall-clock deadline, absent during recovery or for older daemons.
         #[serde(default, skip_serializing_if = "Option::is_none")]

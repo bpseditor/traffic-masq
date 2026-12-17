@@ -332,6 +332,7 @@ pub(crate) fn help_pairs(app: &TuiApp) -> Vec<(&'static str, &'static str)> {
                     ("Tab", "action"),
                     ("Enter", "activate"),
                     ("r", "retry rollback"),
+                    ("c", "force cancel"),
                     ("Esc/b", "back"),
                 ];
             }
@@ -399,6 +400,7 @@ pub(crate) fn help_pairs(app: &TuiApp) -> Vec<(&'static str, &'static str)> {
             ("↑/↓", "details"),
             ("PgUp/Dn", "page"),
             ("Enter", "retry rollback"),
+            ("c", "force cancel"),
             ("Esc", "back"),
         ]
     } else if app.screen == Screen::Router && app.router.recovery_blocks_mutations() {

@@ -487,6 +487,15 @@ retry keeps the transaction and displays its error; returning to the list does
 not cancel or discard recovery. If the commit outcome is unknown, only Back is
 available until durable recovery is resolved.
 
+While waiting for confirmation, **r** requests immediate rollback. After a
+failed rollback, press **c** or click **Force cancel** on the recovery screen.
+The dialog defaults to returning without action. Select **Force cancel** with
+the arrow keys and press Enter to authorize one final restore. It may interrupt
+connectivity. If only a sharing refresh needs a missing link or gateway, the
+router can resume accepting changes while it waits. Otherwise a failed final
+attempt stops automatic retries and keeps the affected resources protected.
+Fix the reported problem and use **Retry rollback** to resume.
+
 ### Routes and Internet sharing
 
 In **Route**, Tab/Shift+Tab switches between routes and **Actions**. Up/Down

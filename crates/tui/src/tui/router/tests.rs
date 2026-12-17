@@ -1143,6 +1143,7 @@ fn formats_structured_router_recovery_notice() {
     };
 
     let lines = recovery_notice_text(&notice, Some(2));
+    assert!(lines[1].contains("dhcp restart failed"));
     assert!(lines.iter().any(|line| line.contains("TM-REC-207")));
     assert!(lines
         .iter()

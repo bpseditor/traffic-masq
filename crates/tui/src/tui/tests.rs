@@ -1589,3 +1589,81 @@ fn sign_in_separates_endpoint_feedback_masked_input_and_keys() {
         assert!(rows[field + 1].contains("Esc: exit"));
     }
 }
+
+#[tokio::test]
+async fn force_cancel_pins_target_defaults_to_back_and_handles_mouse() {
+    for screen in [Screen::RouterPending, Screen::PendingChange] {
+        let mock = test_api::mock(vec![Response::Error {
+            message: "restore failed".into(),
+        }])
+        .await;
+        let mut app = TuiApp {
+            screen,
+            ..Default::default()
+        };
+        if screen == Screen::RouterPending {
+            app.router_ui.router_pending = Some(RouterPendingView {
+                token: "old".into(),
+                expires_at_unix: None,
+                rollback_failure: Some(vec!["failed".into()]),
+                recovery: None,
+                scroll: 0,
+                max_scroll: 0,
+            });
+        } else {
+            app.confirmation.pending = Some(PendingNetworkChange {
+                token: "old".into(),
+                interface: "lan0".into(),
+                expires_at_unix: 0,
+                rollback_timeout_seconds: 60,
+                recovery_progress: None,
+                last_error: None,
+                phase: traffic_masq_protocol::NetworkChangePhase::RecoveryRequired,
+            });
+        }
+        let mut term = Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| render(f, &mut app, false)).unwrap();
+        let click = |app: &TuiApp, slot| {
+            let (rect, _) = app.ui.buttons.iter().find(|(_, id)| *id == slot).unwrap();
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: rect.x,
+                row: rect.y,
+                modifiers: KeyModifiers::NONE,
+            }
+        };
+        let open = click(&app, 3);
+        handle_mouse(&mut app, open, &mock.client, false).await;
+        assert!(app.confirmation.force_cancel.is_some());
+        handle_key(&mut app, KeyCode::Enter, &mock.client, false).await;
+        assert!(app.confirmation.force_cancel.is_none());
+        handle_key(&mut app, KeyCode::Char('c'), &mock.client, true).await;
+        assert!(app.confirmation.force_cancel.is_none());
+        handle_key(&mut app, KeyCode::Char('c'), &mock.client, false).await;
+        if let Some(view) = &mut app.router_ui.router_pending {
+            view.token = "new".into();
+        }
+        if let Some(view) = &mut app.confirmation.pending {
+            view.token = "new".into();
+        }
+        handle_key(&mut app, KeyCode::Up, &mock.client, false).await;
+        handle_key(&mut app, KeyCode::Enter, &mock.client, false).await;
+        assert!(mock.calls.lock().unwrap().is_empty());
+        handle_key(&mut app, KeyCode::Char('c'), &mock.client, false).await;
+        term.draw(|f| render(f, &mut app, false)).unwrap();
+        let confirm = click(&app, 0);
+        handle_mouse(&mut app, confirm, &mock.client, false).await;
+        let calls = mock.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].body["type"],
+            if screen == Screen::RouterPending {
+                "force_cancel_router"
+            } else {
+                "force_cancel_network_change"
+            }
+        );
+        assert_eq!(calls[0].body["token"], "new");
+        assert!(confirmation::recovery_target(&app).is_some());
+    }
+}

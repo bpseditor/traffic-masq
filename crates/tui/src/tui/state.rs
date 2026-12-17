@@ -19,6 +19,7 @@ impl InterfaceUiState {
 }
 
 pub(super) struct ConfirmationState {
+    pub(super) force_cancel: Option<(Screen, String)>,
     pub(super) confirmation_focus: usize,
     pub(super) confirmation_scroll: u16,
     pub(super) pending: Option<PendingNetworkChange>,
@@ -34,6 +35,7 @@ impl Default for ConfirmationState {
             pending: None,
             pending_return_screen: Screen::Dashboard,
             pending_focus: 0,
+            force_cancel: None,
         }
     }
 }

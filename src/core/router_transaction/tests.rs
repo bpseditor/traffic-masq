@@ -315,6 +315,11 @@ impl RouterSubsystems for FakeSubsystems {
         self.fail_if_matched("rollback_dhcp", &self.rollback_fail)
     }
     async fn refresh_restored_dataplane(&self, _: &RouterDataplaneSnapshot) -> Result<()> {
+        if self.missing_gateway.load(Ordering::SeqCst) {
+            return Err(
+                crate::firewall::sharing::SharingUnavailable::DefaultRoute("wan0".into()).into(),
+            );
+        }
         self.fail_if_matched("refresh_restored_dataplane", &self.rollback_fail)
     }
     async fn rollback_dataplane(&self, snapshot: &RouterDataplaneSnapshot) -> Result<()> {
@@ -2256,6 +2261,15 @@ async fn operator_cancel_failure_retains_recovery_until_explicit_retry() {
 
 #[tokio::test]
 async fn sharing_snapshot_reopens_and_finalization_failure_retains_recovery_until_retry() {
+    sharing_restart(false).await;
+}
+
+#[tokio::test]
+async fn force_cancel_only_defers_missing_refresh_after_verified_snapshot_restore() {
+    sharing_restart(true).await;
+}
+
+async fn sharing_restart(force: bool) {
     let fake = FakeSubsystems::new();
     let (coordinator, overrides, directory) = coordinator_with(fake.clone()).await;
     let candidate = build_candidate(&overrides).await;
@@ -2328,6 +2342,41 @@ async fn sharing_snapshot_reopens_and_finalization_failure_retains_recovery_unti
                 .unwrap()
     );
     *fake.rollback_fail.lock().unwrap() = None;
+    if force {
+        fake.missing_gateway.store(true, Ordering::SeqCst);
+        fake.fail_rollback("rollback_routes");
+        assert!(restored.force_cancel("sharing-restart").await.is_err());
+        assert!(restored.inner.journal.exists());
+        assert!(restored.recovery().stopped(&restored.inner.journal));
+        let before = fake.events();
+        assert!(!restored.rollback_timeout_fired("sharing-restart").await);
+        assert!(restored.force_cancel("stale").await.is_err());
+        assert_eq!(before, fake.events());
+        *fake.rollback_fail.lock().unwrap() = None;
+        let reopened_again = RuntimeOverrideManager::load(directory.path(), &base_config())
+            .await
+            .unwrap();
+        let recovered = RouterTransactionCoordinator::new(
+            restored.manager(),
+            reopened_again.clone(),
+            Duration::from_secs(60),
+        );
+        assert!(recovered.recover().await.is_err());
+        assert_eq!(before, fake.events());
+        assert!(recovered.force_cancel("sharing-restart").await.unwrap());
+        assert_eq!(recovered.status().await, CoordinatorStatus::Idle);
+        assert!(!recovered.inner.journal.exists());
+        assert_eq!(reopened_again.committed_revision().await, 0);
+        fake.missing_gateway.store(false, Ordering::SeqCst);
+        let plan = recovered
+            .plan(build_candidate(&reopened_again).await)
+            .await
+            .unwrap();
+        let next = recovered.apply(plan).await.unwrap();
+        assert!(recovered.force_cancel(&next).await.is_err());
+        recovered.commit(&next).await.unwrap();
+        return;
+    }
     restored.rollback().await.unwrap();
     assert!(!restored.inner.journal.exists());
     let plan = restored

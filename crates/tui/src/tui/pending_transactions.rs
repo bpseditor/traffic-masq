@@ -32,10 +32,10 @@ impl View {
         }
         match self.router.as_ref()?.status {
             CoordinatorStatus::RollbackFailed => {
-                Some("Router rollback failed · [p] Check recovery details")
+                Some("Router rollback failed · [p] Retry or force cancel")
             }
             CoordinatorStatus::RecoveryRequired => {
-                Some("Router recovery required · [p] Check details")
+                Some("Router recovery required · [p] Retry or force cancel")
             }
             CoordinatorStatus::CommitIndeterminate => {
                 Some("Router commit outcome unknown · [p] Check details")
@@ -115,7 +115,7 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
                 change.expires_at_unix.saturating_sub(now)
             )
         } else if change.can_rollback() {
-            "Recovery required | retry rollback".into()
+            "Recovery required | Enter to retry or force cancel".into()
         } else {
             "Commit outcome unknown | rollback blocked".into()
         };
@@ -131,9 +131,15 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
         ..
     }) = &app.pending_transactions.router
     {
-        let timer = expires_at_unix
-            .map(|deadline| format!("rollback in {}s", deadline.saturating_sub(now)))
-            .unwrap_or_else(|| "deadline unavailable / recovery".into());
+        let timer = match status {
+            CoordinatorStatus::RollbackFailed | CoordinatorStatus::RecoveryRequired => {
+                "Enter to retry or force cancel".into()
+            }
+            CoordinatorStatus::CommitIndeterminate => "rollback blocked".into(),
+            _ => expires_at_unix
+                .map(|deadline| format!("rollback in {}s", deadline.saturating_sub(now)))
+                .unwrap_or_else(|| "deadline unavailable / recovery".into()),
+        };
         rows.push(ListItem::new(format!(
             "Router / VPN | {status:?} | {timer} | {token}"
         )));

@@ -209,6 +209,12 @@ succeeds, the journal can retire and a returning adapter follows committed inten
 Restart behavior differs by coordinator: interface startup revalidates journals
 and ownership in a fresh bounded recovery session, including previously stopped
 attempts; stopped router recovery retains its explicit retry requirement.
+A final operator cancellation is an exception to automatic interface startup
+retry. Its interrupted or failed attempt requires an explicit retry. The saved
+snapshot, credentials, ownership and commit proof retain the same protection.
+After successful snapshot restoration, only a typed missing prerequisite in
+the final derived sharing refresh can be deferred by force cancellation.
+Ordinary rollback still requires that refresh.
 A device event alone cannot restart a stopped cycle. During an active cycle,
 repeated manual requests cannot renew its budget.
 See the [operator runbook](recovery.md) for retry limits, stopped cycles,
