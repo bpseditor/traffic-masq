@@ -1272,7 +1272,7 @@ pub(crate) fn render_pending(frame: &mut ratatui::Frame<'_>, area: Rect, app: &m
                     .add_modifier(Modifier::BOLD),
             ),
             Line::styled(
-                "Commit only after verifying connectivity",
+                "r: cancel changes now   Verify connectivity before committing",
                 Style::default().fg(theme::MUTED),
             ),
         ]),

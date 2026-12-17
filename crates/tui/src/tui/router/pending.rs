@@ -230,7 +230,7 @@ pub(crate) fn render_router_pending(frame: &mut ratatui::Frame<'_>, area: Rect, 
                     .add_modifier(Modifier::BOLD),
             ),
             Line::styled(
-                "Tab: choose   Enter: activate   Esc: leave timer running",
+                "r: cancel changes now   Tab: choose   Esc: leave timer running",
                 Style::default().fg(theme::MUTED),
             ),
         ]
@@ -331,6 +331,15 @@ pub(crate) async fn handle_router_pending_key(app: &mut TuiApp, key: KeyCode, cl
             if let Some(view) = app.router_ui.router_pending.as_mut() {
                 view.scroll = view.max_scroll;
             }
+        }
+        KeyCode::Char('r')
+            if app
+                .router_ui
+                .router_pending
+                .as_ref()
+                .is_some_and(|view| !view.recovery_required()) =>
+        {
+            finish_router_pending(app, client, false).await;
         }
         KeyCode::Enter => {
             let recovery_required = app
