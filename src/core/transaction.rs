@@ -18,6 +18,32 @@ use crate::core::recovery_control;
 use crate::dhcp::supervisor::{DhcpServiceSpec, DhcpSupervisor};
 use crate::wifi::secret::WifiPassphraseUpdate;
 
+/// Validate an interface stop without importing it, changing intent or
+/// touching credentials. Secret recovery must stay exclusive.
+pub(super) async fn verify_isolated_stop(
+    recovery: &crate::core::recovery::RecoveryState,
+    root: &std::path::Path,
+    name: &str,
+) -> Result<()> {
+    let store = journal::open_interface_recovery_store(root).await?;
+    let path = store.directory().join(format!("{name}.json"));
+    let name = name.to_owned();
+    let bytes = tokio::task::spawn_blocking(move || store.read(&name)).await??;
+    let bytes = zeroize::Zeroizing::new(
+        bytes.ok_or_else(|| anyhow::anyhow!("interface recovery journal missing"))?,
+    );
+    recovery.verify_stopped_snapshot(&path, &bytes).await?;
+    let record: journal::InterfaceJournal = serde_json::from_slice(&bytes)?;
+    anyhow::ensure!(
+        record.version == 3
+            && !record.token.is_empty()
+            && path.file_stem() == Some(std::ffi::OsStr::new(&record.snapshot.name))
+            && record.secret.is_none(),
+        "cannot isolate interface recovery with unknown ownership or credentials"
+    );
+    Ok(())
+}
+
 mod apply;
 mod credentials;
 mod journal;
@@ -34,6 +60,7 @@ pub use traffic_masq_protocol::{NetworkChangePhase, PendingNetworkChange};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RollbackTrigger {
+    ForceCancel,
     Automatic,
     Manual,
     AdministrativeShutdown,
@@ -841,6 +868,26 @@ impl NetworkTransactionManager {
         self.rollback_inner(token, true).await
     }
 
+    pub(crate) async fn force_cancel(&self, token: &str) -> Result<PendingNetworkChange> {
+        let _operation = self.inner.operation_lock.read().await;
+        let interface = self.interface_for_token(token).await?;
+        let _interface_operation = self.desired().transaction_locks.lock(&interface).await;
+        anyhow::ensure!(
+            self.inner
+                .pending
+                .lock()
+                .await
+                .get(token)
+                .is_some_and(|entry| matches!(
+                    entry.info.phase,
+                    NetworkChangePhase::RollbackRequired | NetworkChangePhase::RecoveryRequired
+                )),
+            "only a failed interface rollback can be cancelled"
+        );
+        self.rollback_locked_with_trigger(token, RollbackTrigger::ForceCancel)
+            .await
+    }
+
     async fn rollback_inner(&self, token: &str, manual: bool) -> Result<PendingNetworkChange> {
         let _operation = self.inner.operation_lock.read().await;
         let interface = self.interface_for_token(token).await?;
@@ -902,6 +949,7 @@ impl NetworkTransactionManager {
         let source = match trigger {
             RollbackTrigger::Automatic => "rollback_timer",
             RollbackTrigger::Manual => "api",
+            RollbackTrigger::ForceCancel => "force_cancel",
             RollbackTrigger::AdministrativeShutdown => "shutdown",
         };
         let operation = crate::logging::operation::current().unwrap_or_else(|| {
@@ -961,7 +1009,10 @@ impl NetworkTransactionManager {
                 .lock()
                 .expect("interface timer epoch lock")
                 .remove(token);
-            if trigger == RollbackTrigger::Manual {
+            if matches!(
+                trigger,
+                RollbackTrigger::Manual | RollbackTrigger::ForceCancel
+            ) {
                 bail!("network change {token} was already committed; rollback is unavailable");
             }
             tracing::info!(%token, outcome = "already_committed", "rollback skipped; committed journal cleaned up");
@@ -974,61 +1025,66 @@ impl NetworkTransactionManager {
         )?;
         let restoration = self
             .recovery()
-            .run(&path, manual, async {
-                // Startup transaction blocks are retryable. Ownership blocks remain fenced.
-                if self
-                    .recovery()
-                    .retryable_blocked_interfaces(self.desired().state_dir())
-                    .contains(&pending.info.interface)
-                {
-                    self.recovery()
-                        .unblock_interface(self.desired().state_dir(), &pending.info.interface);
-                }
-                let desired = self.desired();
-                let gate = self.runtime_gate();
-                let execution = match &gate {
-                    Some(gate) => Some(gate.participate().await),
-                    None => None,
-                };
-                let lane = desired.runtime_locks.lock(&pending.info.interface).await;
-                // A different persistence operation may have fenced the network
-                // while compensation was waiting for exclusive runtime access.
-                self.recovery().check_commit(desired.state_dir())?;
-                let credential_update = desired.credential_updates.clone().read_owned().await;
-                let secret = pending.secret.clone();
-                let root = desired.state_dir().to_path_buf();
-                let name = pending.info.interface.clone();
-                let (lane, credential_update, execution, secret_restored) =
-                    tokio::task::spawn_blocking(move || {
-                        let result = match secret {
-                            Some(secret) => secret.restore(&root, &name),
-                            None => Ok(()),
-                        };
-                        (lane, credential_update, execution, result)
-                    })
-                    .await?;
-                // Publishing rollback intent must not depend on secret-store I/O. If
-                // restoring the passphrase fails, keep the transaction rollback-only
-                // and journaled, but still stop converging toward the failed candidate.
-                desired
-                    .restore(
-                        token,
-                        pending.snapshot.clone(),
-                        pending.previous_config.clone(),
-                    )
-                    .await;
-                drop(credential_update);
-                drop(lane);
-                drop(execution);
-                match secret_restored {
-                    Ok(()) => {
-                        self.await_convergence(&desired, &pending.info.interface)
-                            .await
+            .run_attempt(
+                &path,
+                manual,
+                trigger == RollbackTrigger::ForceCancel,
+                async {
+                    // Startup transaction blocks are retryable. Ownership blocks remain fenced.
+                    if self
+                        .recovery()
+                        .retryable_blocked_interfaces(self.desired().state_dir())
+                        .contains(&pending.info.interface)
+                    {
+                        self.recovery()
+                            .unblock_interface(self.desired().state_dir(), &pending.info.interface);
                     }
-                    Err(error) => Err(error),
-                }?;
-                self.clear_journal(&pending.info.interface).await
-            })
+                    let desired = self.desired();
+                    let gate = self.runtime_gate();
+                    let execution = match &gate {
+                        Some(gate) => Some(gate.participate().await),
+                        None => None,
+                    };
+                    let lane = desired.runtime_locks.lock(&pending.info.interface).await;
+                    // A different persistence operation may have fenced the network
+                    // while compensation was waiting for exclusive runtime access.
+                    self.recovery().check_commit(desired.state_dir())?;
+                    let credential_update = desired.credential_updates.clone().read_owned().await;
+                    let secret = pending.secret.clone();
+                    let root = desired.state_dir().to_path_buf();
+                    let name = pending.info.interface.clone();
+                    let (lane, credential_update, execution, secret_restored) =
+                        tokio::task::spawn_blocking(move || {
+                            let result = match secret {
+                                Some(secret) => secret.restore(&root, &name),
+                                None => Ok(()),
+                            };
+                            (lane, credential_update, execution, result)
+                        })
+                        .await?;
+                    // Publishing rollback intent must not depend on secret-store I/O. If
+                    // restoring the passphrase fails, keep the transaction rollback-only
+                    // and journaled, but still stop converging toward the failed candidate.
+                    desired
+                        .restore(
+                            token,
+                            pending.snapshot.clone(),
+                            pending.previous_config.clone(),
+                        )
+                        .await;
+                    drop(credential_update);
+                    drop(lane);
+                    drop(execution);
+                    match secret_restored {
+                        Ok(()) => {
+                            self.await_convergence(&desired, &pending.info.interface)
+                                .await
+                        }
+                        Err(error) => Err(error),
+                    }?;
+                    self.clear_journal(&pending.info.interface).await
+                },
+            )
             .await;
         if let Err(error) = restoration {
             self.inner

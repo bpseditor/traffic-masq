@@ -47,26 +47,6 @@ pub(super) fn router_action_buttons(router: &RouterData) -> [(RouterAction, &'st
     ]
 }
 
-pub(super) fn router_button_positions(
-    buttons: &[(RouterAction, &str)],
-    width: u16,
-) -> Vec<(u16, u16)> {
-    let (mut x, mut y) = (0, 0);
-    buttons
-        .iter()
-        .map(|(_, label)| {
-            let length = label.len() as u16;
-            if x > 0 && x + length > width {
-                x = 0;
-                y += 1;
-            }
-            let position = (x, y);
-            x += length + 2;
-            position
-        })
-        .collect()
-}
-
 pub(crate) fn render_router(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiApp) {
     let sections = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).split(area);
     app.router.pane_tabs.clear();
@@ -193,7 +173,7 @@ pub(crate) fn render_router(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mu
         }
         let recovery_hint = match recovery.operator_action.parse::<RecoveryAction>().ok() {
             Some(RecoveryAction::RetryRollback) => {
-                "Press r to retry rollback after repairing the reported cause"
+                "Press r to retry rollback or p on Dashboard to force cancel"
             }
             Some(RecoveryAction::AwaitCleanup) => {
                 "Cleanup retries automatically; press r to refresh recovery status"
@@ -252,8 +232,11 @@ pub(crate) fn render_router(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mu
     }
 
     let buttons = router_action_buttons(router);
-    let button_positions = router_button_positions(&buttons, area.width.saturating_sub(2));
-    let base_actions_height = button_positions.last().map_or(0, |(_, y)| y + 1) + 2;
+    let bar = crate::tui::layout::ActionBar::new(
+        area.width.saturating_sub(2),
+        buttons.iter().map(|(_, label)| *label),
+    );
+    let base_actions_height = bar.height() + 2;
     let warning_rows =
         u16::from(router.warning_message.is_some() && area.height >= base_actions_height + 4);
     let actions_height = base_actions_height + warning_rows;
@@ -305,7 +288,9 @@ pub(crate) fn render_router(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mu
                 route.output_interface.unwrap_or_else(|| "-".into()),
                 route.metric.map_or("-".into(), |metric| metric.to_string()),
                 match route.table {
+                    254 if area.width < 100 => "main".into(),
                     254 => "main (254)".into(),
+                    255 if area.width < 100 => "local".into(),
                     255 => "local (255)".into(),
                     table => table.to_string(),
                 },
@@ -323,7 +308,7 @@ pub(crate) fn render_router(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mu
             .unwrap_or(0)
             .max(headers[column + 1].len());
         let width = if area.width < 100 {
-            width.min([16, 12, 12, 5, 7][column])
+            width.min([18, 15, 11, 6, 6][column])
         } else {
             width
         };
@@ -372,7 +357,7 @@ pub(crate) fn render_router(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mu
                 Style::default()
             };
             if is_selected && router.focus == RouterFocus::RouteTable {
-                style = style.add_modifier(Modifier::BOLD);
+                style = crate::tui::layout::selected_row().patch(style);
             }
             let mut cells = vec![Cell::from(marker)];
             cells.extend(
@@ -408,7 +393,9 @@ pub(crate) fn render_router(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mu
         }
     }
     frame.render_widget(
-        Table::new(rows, widths).header(header).column_spacing(2),
+        Table::new(rows, widths)
+            .header(header)
+            .column_spacing(if area.width < 100 { 1 } else { 2 }),
         table_inner,
     );
     if route_rows.is_empty() {
@@ -438,29 +425,10 @@ pub(crate) fn render_router(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mu
         );
     }
 
-    for (slot, ((action, label), (x, y))) in buttons.iter().zip(button_positions).enumerate() {
-        let is_active = router.focus == RouterFocus::Actions && router.action == *action;
-        let style = if is_active {
-            Style::default()
-                .fg(theme::SELECTED_FG)
-                .bg(theme::SELECTED_BG)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(theme::ACCENT)
-        };
-
-        let rect = Rect::new(
-            actions_inner.x + x,
-            actions_inner.y + warning_rows + y,
-            label.len() as u16,
-            1,
-        )
-        .intersection(actions_inner);
-        if !rect.is_empty() {
-            app.ui.buttons.push((rect, slot));
-            frame.render_widget(Paragraph::new(*label).style(style), rect);
-        }
-    }
+    let selected = buttons
+        .iter()
+        .position(|(action, _)| router.focus == RouterFocus::Actions && router.action == *action);
+    bar.render(frame, actions_inner, &mut app.ui, selected, &[2]);
 }
 
 pub(super) fn health_report_details(health: &RouterHealthReport) -> Vec<(&'static str, String)> {
@@ -526,9 +494,6 @@ pub(super) fn recovery_notice_text(
         "Recovery {} [{}]",
         notice.recovery_code, notice.invariant
     )];
-    if !notice.summary.is_empty() {
-        lines.push(format!("Reason: {}", notice.summary));
-    }
     if let Some(progress) = &notice.recovery_progress {
         lines.push(format!(
             "Recovery: {:?}, attempts {}/{}; {}",
@@ -542,14 +507,6 @@ pub(super) fn recovery_notice_text(
             }
         ));
     }
-    if !notice.blocked_operation.is_empty() {
-        lines.push(format!("Blocked: {}", notice.blocked_operation));
-    }
-    lines.push(format!("Required action: {}", notice.operator_action));
-    if !notice.operator_guidance.is_empty() {
-        lines.push(format!("  {}", notice.operator_guidance));
-    }
-
     let failure_limit = max_failures.unwrap_or(usize::MAX);
     for failure in notice.failures.iter().take(failure_limit) {
         lines.push(format!("  failure: {failure}"));
@@ -560,6 +517,17 @@ pub(super) fn recovery_notice_text(
             notice.failures.len() - failure_limit
         ));
     }
+    if !notice.summary.is_empty() {
+        lines.push(format!("Reason: {}", notice.summary));
+    }
+    if !notice.blocked_operation.is_empty() {
+        lines.push(format!("Blocked: {}", notice.blocked_operation));
+    }
+    lines.push(format!("Required action: {}", notice.operator_action));
+    if !notice.operator_guidance.is_empty() {
+        lines.push(format!("  {}", notice.operator_guidance));
+    }
+
     if !notice.runbook.is_empty() {
         lines.push(format!("Runbook: {}", notice.runbook));
     }

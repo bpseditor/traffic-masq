@@ -2948,13 +2948,13 @@ async fn client_profile_exit_preserves_secret_until_explicit_discard() {
         .map(|cell| cell.symbol())
         .collect();
     assert!(!text.contains("typed secret"));
-    crate::tui::handle_key(&mut app, KeyCode::Esc, &client, false).await;
+    crate::tui::handle_key(&mut app, KeyCode::Char('c'), &client, false).await;
     assert_eq!(
         app.wifi_ui.wifi_profile_editor.as_ref().unwrap().passphrase,
         "typed secret"
     );
     handle_wifi_profile_editor_key(&mut app, KeyCode::Esc, &client).await;
-    crate::tui::handle_key(&mut app, KeyCode::Enter, &client, false).await;
+    crate::tui::handle_key(&mut app, KeyCode::Esc, &client, false).await;
     assert!(app.wifi_ui.wifi_profile_editor.is_none());
     assert_eq!(app.screen, Screen::Wifi);
 }

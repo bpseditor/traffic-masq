@@ -5,6 +5,25 @@ implementation shipped alongside this formalization. It is a manual
 correspondence audit backed by executable Rust regression tests and Lean
 counterexample traces; it is not an extracted proof of Rust correctness.
 
+## Independent stopped scopes
+
+A manual router restore can take a step while disjoint interface scopes
+stutter. The Lean model covers one scope. The Rust coordinator checks that
+the restored router does not claim any stopped interface and preserves its
+evidence. The control tests exercise both successful ordering and rejected
+overlap. This is a separate implementation obligation outside the proof.
+
+## Final cancellation correspondence
+
+A final cancellation uses the existing manual retry and restoration steps.
+An interrupted or unsuccessful final attempt maps to `stopRecovery`. Restart
+preserves the stop. Successful router restoration may defer recomputing
+derived sharing routes only after the captured dataplane and other owners
+have been restored. In the model this is the runtime restoration boundary.
+The model does not establish link availability, kernel snapshot fidelity,
+journal digest validation or isolation across simultaneous scopes. Rust
+tests and isolated network checks cover these separately.
+
 ## Confirmed defect: failed apply bypassed the commit fence
 
 The ordinary interface `rollback_locked` path checks the commit fence before

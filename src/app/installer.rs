@@ -243,6 +243,61 @@ struct InstallPlan {
     init: InitPlan,
 }
 
+fn offer_quick_install(args: &InstallArgs, config: &Path) -> bool {
+    !args.non_interactive
+        && args.user.is_none()
+        && !args.skip_user_access
+        && args.dependency_presets == [DependencyPreset::Router]
+        && args.password_file.is_none()
+        && !args.defer_password
+        && args.dhcp_client.is_none()
+        && args.init_system == InitSystem::Auto
+        && args.runit_service_dir.is_none()
+        && args.prefix == Path::new("/usr/local")
+        && config == Path::new(DEFAULT_CONFIG_PATH)
+}
+
+fn suggested_user() -> Option<String> {
+    std::env::var("SUDO_USER").ok().filter(|name| {
+        User::from_name(name)
+            .ok()
+            .flatten()
+            .is_some_and(|user| !user.uid.is_root())
+    })
+}
+
+enum InstallMode {
+    Recommended,
+    Custom,
+    Cancel,
+}
+
+async fn choose_mode() -> Result<InstallMode> {
+    println!("Welcome to traffic-masq\n");
+    if let Ok(provider) = RtnetlinkNetworkProvider::connect() {
+        if let Ok(links) = provider.list_interfaces().await {
+            for link in links.iter().filter(|link| link.name != "lo") {
+                let kind = if link.is_wireless { "Wi-Fi" } else { "Network" };
+                let state = if link.is_up { "up" } else { "down" };
+                println!("  {kind:8} {:16} {state}", link.name);
+            }
+        }
+    }
+    println!("\n1  Recommended installation");
+    println!("   Check routing dependencies, start the daemon and open setup.");
+    println!("   Enable startup on supported systems. Keep existing interface owners.");
+    println!("2  Custom installation (access, packages, startup, paths and DHCP)");
+    println!("3  Cancel");
+    loop {
+        match prompt("Choose [1]: ")?.as_str() {
+            "" | "1" => return Ok(InstallMode::Recommended),
+            "2" => return Ok(InstallMode::Custom),
+            "3" => return Ok(InstallMode::Cancel),
+            _ => println!("Enter 1, 2 or 3."),
+        }
+    }
+}
+
 /// Resolve installation choices, validate the installation plan, and apply it when requested.
 pub async fn run(mut args: InstallArgs, config_override: Option<PathBuf>) -> Result<()> {
     if !Uid::effective().is_root() {
@@ -252,12 +307,30 @@ pub async fn run(mut args: InstallArgs, config_override: Option<PathBuf>) -> Res
         bail!("interactive installation requires a terminal; use --non-interactive and provide all required choices");
     }
 
-    print_network_preflight(&[]).await;
     let mut config_path = config_override
         .or_else(|| std::env::var_os(CONFIG_ENV).map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG_PATH));
+    let mut quick = false;
+    if offer_quick_install(&args, &config_path) && !config_path.try_exists()? {
+        match choose_mode().await? {
+            InstallMode::Recommended => quick = true,
+            InstallMode::Custom => {}
+            InstallMode::Cancel => {
+                println!("Installation cancelled. No changes were made.");
+                return Ok(());
+            }
+        }
+    }
+    if !quick {
+        print_network_preflight(&[]).await;
+    }
     loop {
-        let password = if args.non_interactive {
+        let password = if quick {
+            args.user = suggested_user();
+            args.install_deps = true;
+            args.start = true;
+            None
+        } else if args.non_interactive {
             validate_unattended(&args)?;
             None
         } else {
@@ -268,13 +341,28 @@ pub async fn run(mut args: InstallArgs, config_override: Option<PathBuf>) -> Res
             Err(error) if !args.non_interactive => {
                 eprintln!("Preflight failed: {error:#}");
                 if prompt_yes_no("Edit installation choices and retry?", false)? {
+                    quick = false;
                     continue;
                 }
                 return Err(error);
             }
             Err(error) => return Err(error),
         };
-        print_plan(&plan);
+        if quick && plan.config_exists {
+            bail!("Configuration appeared during setup. Rerun the installer to review it.");
+        }
+        let compact = quick && !args.dry_run && plan.init.previous.is_none();
+        if compact {
+            if !confirm_recommended(&plan).await? {
+                println!("Installation cancelled. No changes were made.");
+                return Ok(());
+            }
+        } else {
+            if quick {
+                print_network_preflight(&[]).await;
+            }
+            print_plan(&plan);
+        }
         let managed = managed_interfaces(&plan.config);
         if !managed.is_empty() {
             println!("\nThe planned configuration assigns these interfaces to traffic-masq:");
@@ -285,15 +373,34 @@ pub async fn run(mut args: InstallArgs, config_override: Option<PathBuf>) -> Res
             println!("Dry run completed; no changes were made.");
             return Ok(());
         }
-        if !args.non_interactive && !prompt_yes_no("Apply this installation plan?", true)? {
+        if !args.non_interactive
+            && !compact
+            && !prompt_yes_no("Apply this installation plan?", true)?
+        {
             plan.password.zeroize();
             if prompt_yes_no("Edit installation choices?", false)? {
+                quick = false;
                 continue;
             }
             println!("Installation cancelled; no changes were made.");
             return Ok(());
         }
-        return apply_plan(&mut plan).await;
+        apply_plan(&mut plan).await?;
+        if quick {
+            let status = Command::new(&plan.tui_destination)
+                .arg("--socket")
+                .arg(&plan.config.runtime.socket_path)
+                .status()
+                .context("Installation completed. Could not launch the local TUI")?;
+            if !status.success() {
+                bail!(
+                    "Installation completed. Reopen setup with sudo {} --socket {}",
+                    shell_path(&plan.tui_destination),
+                    shell_path(&plan.config.runtime.socket_path)
+                );
+            }
+        }
+        return Ok(());
     }
 }
 
@@ -317,7 +424,7 @@ async fn interactive_choices(
     let suggested = args
         .user
         .clone()
-        .or_else(|| std::env::var("SUDO_USER").ok())
+        .or_else(suggested_user)
         .filter(|u| u != "root")
         .filter(|u| User::from_name(u).ok().flatten().is_some());
     if !args.skip_user_access {
@@ -348,18 +455,7 @@ async fn interactive_choices(
     }
 
     println!("\nDependency presets select checks and packages only; they do not enable network features.");
-    let defaults = args
-        .dependency_presets
-        .iter()
-        .map(|preset| {
-            preset
-                .to_possible_value()
-                .expect("dependency preset")
-                .get_name()
-                .to_owned()
-        })
-        .collect::<Vec<_>>()
-        .join(",");
+    let defaults = preset_names(args.dependency_presets.iter().copied());
     println!("Available: router, wifi-ap, wifi-client, wireguard; enter 'none' for no dependency checks.");
     loop {
         let answer = prompt(&format!("Dependency presets [{defaults}]: "))?;
@@ -441,16 +537,18 @@ async fn interactive_choices(
         args.defer_password = true;
         return Ok(None);
     }
+    let label =
+        format!("New device password (at least {MINIMUM_PASSWORD_CHARACTERS} characters): ");
     loop {
-        let first = zeroize::Zeroizing::new(rpassword::prompt_password("New device password: ")?);
+        let first = zeroize::Zeroizing::new(rpassword::prompt_password(&label)?);
+        if let Err(error) = validate_password(&first) {
+            println!("{error}. Try again.");
+            continue;
+        }
         let second =
             zeroize::Zeroizing::new(rpassword::prompt_password("Repeat device password: ")?);
         if first != second {
             println!("Passwords do not match; try again.");
-            continue;
-        }
-        if let Err(error) = validate_password(&first) {
-            println!("{error}; try again.");
             continue;
         }
         return Ok(Some(first));
@@ -920,6 +1018,56 @@ fn validate_install_dhcp_ownership(
     Ok(())
 }
 
+async fn confirm_recommended(plan: &InstallPlan) -> Result<bool> {
+    let report = traffic_masq_host_observation::scan_conflicts(&[]).await;
+    println!("\nRecommended installation in /usr/local");
+    println!("  Configuration: {}", plan.config_path.display());
+    println!(
+        "  Local access: {}",
+        plan.user.as_deref().unwrap_or("root only")
+    );
+    println!(
+        "  Startup: start now, boot service: {}",
+        plan.init
+            .desired
+            .as_ref()
+            .map_or_else(|| "none".into(), |reg| reg.backend.to_string())
+    );
+    println!("  Next: create a device password and choose a task.");
+    if !plan.dependencies.missing.is_empty() {
+        println!(
+            "  Packages to install: {}",
+            plan.dependencies.missing.join(", ")
+        );
+    }
+    for message in &plan.dependencies.diagnostics {
+        println!("  {message}");
+    }
+    if report.exit_code() != 0 {
+        println!(
+            "  Network check: {} services, {} resources, {} incomplete checks.",
+            report.processes.len(),
+            report.resources.len(),
+            report.incomplete.len()
+        );
+        println!("  No interface takeover. Review conflicts before configuring ports.");
+    }
+    loop {
+        match prompt("Install? [Y/n/d for details] ")?
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "" | "y" | "yes" => return Ok(true),
+            "n" | "no" => return Ok(false),
+            "d" => {
+                println!("{}", report.render());
+                print_plan(plan);
+            }
+            _ => println!("Enter y to install, n to cancel or d for details."),
+        }
+    }
+}
+
 fn print_plan(plan: &InstallPlan) {
     println!("\nInstallation plan:");
     println!(
@@ -977,11 +1125,7 @@ fn print_plan(plan: &InstallPlan) {
     );
     println!(
         "  Dependency presets: {}",
-        plan.presets
-            .iter()
-            .map(|p| p.to_possible_value().unwrap().get_name().to_string())
-            .collect::<Vec<_>>()
-            .join(", ")
+        preset_names(plan.presets.iter().copied())
     );
     println!(
         "  Missing dependencies: {}",
@@ -1100,16 +1244,9 @@ async fn apply_plan_inner(plan: &mut InstallPlan, completed: &mut Vec<&'static s
     plan.init.activate_runit(&store)?;
     println!("Installation completed.");
     if let Some(user) = &plan.user {
-        println!("{user} was added to {ACCESS_GROUP}. Sign out and back in before running the TUI; the current shell does not acquire the new group automatically.");
+        println!("{user} was added to {ACCESS_GROUP}. Sign out and back in before using the TUI without sudo.");
     }
-    if !plan.auth_initialized && plan.password.is_none() {
-        println!("Device password setup was deferred. While stopped, run: sudo {} --config {} auth set-password", shell_path(&plan.daemon_destination), shell_path(&plan.config_path));
-        println!(
-            "Or start the daemon and initialize through: sudo {} --socket {}",
-            shell_path(&plan.tui_destination),
-            shell_path(&plan.config.runtime.socket_path)
-        );
-    }
+    let needs_password = !plan.auth_initialized && plan.password.is_none();
     if plan.start {
         let _startup_attempt = service::acquire_startup_attempt(&plan.config)?;
         let report_preparation_error = service::clear_startup_recovery_report(&plan.config)
@@ -1150,9 +1287,14 @@ async fn apply_plan_inner(plan: &mut InstallPlan, completed: &mut Vec<&'static s
             shell_path(&plan.config_path)
         );
     }
+    let next_step = if needs_password {
+        "Set the device password in the local TUI"
+    } else {
+        "Open the TUI"
+    };
     println!(
-        "Open the TUI: {}{} --socket {}",
-        if !plan.auth_initialized && plan.password.is_none() || plan.user.is_none() {
+        "{next_step}: {}{} --socket {}",
+        if needs_password || plan.user.is_none() {
             "sudo "
         } else {
             ""
@@ -1185,6 +1327,22 @@ async fn print_network_preflight(interfaces: &[String]) {
     let report = traffic_masq_host_observation::scan_conflicts(interfaces).await;
     println!("\n{}", report.render());
     println!("Installation can proceed; these findings require review before network configuration. The installer does not release interfaces or stop foreign services.\n");
+}
+
+fn preset_names(presets: impl Iterator<Item = DependencyPreset>) -> String {
+    let names = presets
+        .map(|p| {
+            p.to_possible_value()
+                .expect("dependency preset")
+                .get_name()
+                .to_owned()
+        })
+        .collect::<Vec<_>>();
+    if names.is_empty() {
+        "none".into()
+    } else {
+        names.join(", ")
+    }
 }
 
 fn parse_dependency_presets(input: &str) -> Result<Vec<DependencyPreset>> {

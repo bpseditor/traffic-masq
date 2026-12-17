@@ -24,6 +24,7 @@ use super::{theme, Screen, TuiApp};
 
 mod ap_editor;
 mod ap_profiles;
+pub(super) mod quick;
 pub(crate) use ap_profiles::{
     handle_wifi_ap_profiles_key, render_wifi_ap_profiles, WifiApProfilesView,
 };
@@ -185,6 +186,7 @@ fn move_field<T: Copy + PartialEq>(fields: &[T], field: T, forward: bool) -> T {
 
 #[derive(Clone)]
 pub(crate) struct WifiEditor {
+    quick_uplink: Option<String>,
     concurrent_parent: Option<String>,
     offline_intent: Option<(u64, traffic_masq_protocol::InterfaceConfigView)>,
     pub(crate) interface: String,
@@ -244,6 +246,7 @@ impl WifiEditor {
         );
         let cursor = super::input::grapheme_count(&ssid);
         Self {
+            quick_uplink: None,
             concurrent_parent: None,
             offline_intent: if row.presence == traffic_masq_protocol::InterfacePresence::Missing {
                 row.revision.zip(row.configured.clone())
@@ -278,6 +281,14 @@ impl WifiEditor {
     }
 
     fn fields(&self) -> Vec<WifiField> {
+        if self.quick_uplink.is_some() {
+            return vec![
+                WifiField::Ssid,
+                WifiField::Passphrase,
+                WifiField::CountryCode,
+                WifiField::Apply,
+            ];
+        }
         WIFI_FIELDS
             .iter()
             .copied()
@@ -727,6 +738,23 @@ pub(crate) fn render_wifi(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut 
     let block = panel("Wi-Fi");
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    let radio_actions = app
+        .wifi
+        .focused_radio()
+        .filter(|_| app.wifi.actions_open)
+        .map(|row| actions(row.role));
+    let labels = radio_actions.map_or_else(
+        || vec!["Saved client profiles", "Saved AP profiles"],
+        |items| items.iter().map(|(_, label)| *label).collect(),
+    );
+    let warnings = radio_actions.and_then(|items| {
+        items
+            .iter()
+            .position(|(action, _)| matches!(action, PrimaryAction::Deactivate))
+    });
+    let bar = super::layout::ActionBar::new(inner.width, labels);
+    let [inner, controls] = bar.split(inner);
+    let selected = app.wifi.selected.checked_sub(app.wifi.rows.len());
     let mut lines = Vec::new();
     if let Some(error) = &app.wifi.error {
         lines.push(Line::styled(
@@ -735,53 +763,22 @@ pub(crate) fn render_wifi(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut 
         ));
     }
     if app.wifi.rows.is_empty() {
+        lines.push(Line::from("No wireless interfaces found."));
         lines.push(Line::styled(
-            "No wireless interfaces found.",
+            "Check the adapter or manage saved profiles below.",
             Style::default().fg(theme::MUTED),
         ));
     }
-    for (index, row) in app.wifi.rows.iter().enumerate() {
-        let mut line = super::interface_status::summary_line(app, &row.interface);
-        let relation = super::interface_status::relationship(app, &row.interface)
-            .map_or_else(String::new, |relation| format!(" ({relation})"));
-        line.spans.insert(
-            0,
-            Span::raw(format!(
-                "{}{}{} · ",
-                if index == app.wifi.selected {
-                    "▶ "
-                } else {
-                    "  "
-                },
-                row.interface,
-                relation,
-            )),
-        );
-        line.spans.push(Span::raw(format!(
-            "  {:<12} {}",
-            role_label(row.role),
-            describe_row_state(row)
-        )));
-        line.style = selected_style(index == app.wifi.selected);
-        lines.push(line);
-    }
-    let radio_start = usize::from(app.wifi.error.is_some());
-    let mut button_rows = Vec::new();
-    if !app.wifi.actions_open {
-        for (slot, label) in ["Saved client profiles", "Saved AP profiles"]
-            .iter()
-            .enumerate()
-        {
-            let selected = app.wifi.selected == app.wifi.rows.len() + slot;
-            button_rows.push((lines.len(), slot));
-            lines.push(Line::styled(
-                format!("{}{}", if selected { "▶ " } else { "  " }, label),
-                selected_style(selected),
-            ));
+    if let Some(row) = app.wifi.focused_radio() {
+        let mut status = super::interface_status::summary_line(app, &row.interface);
+        status
+            .spans
+            .insert(0, Span::raw(format!("{} · ", row.interface)));
+        lines.push(status);
+        if let Some(relation) = super::interface_status::relationship(app, &row.interface) {
+            lines.push(Line::styled(relation, Style::default().fg(theme::ACCENT)));
         }
-    }
-    if app.wifi.actions_open {
-        if let Some(row) = app.wifi.focused_radio() {
+        if app.wifi.actions_open {
             let ssid = row
                 .client
                 .as_ref()
@@ -818,7 +815,6 @@ pub(crate) fn render_wifi(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut 
                 .and_then(|config| config.ipv4)
                 .map(|ip| ip.to_string());
             for detail in [
-                format!("Radio: {} · {}", row.interface, describe_row_state(row)),
                 format!("SSID: {ssid}"),
                 format!("IPv4: {}", addresses.as_deref().unwrap_or("not observed")),
                 format!(
@@ -837,24 +833,6 @@ pub(crate) fn render_wifi(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut 
                         .into_iter()
                         .map(Line::from),
                 );
-            }
-            lines.push(Line::from(format!("Actions for {}", row.interface)));
-            for (slot, (_, label)) in actions(row.role).iter().enumerate() {
-                let cursor = app.wifi.rows.len() + slot;
-                let text = format!(
-                    "{}{}",
-                    if app.wifi.selected == cursor {
-                        "▶ "
-                    } else {
-                        "  "
-                    },
-                    label
-                );
-                button_rows.push((lines.len(), slot));
-                lines.push(Line::styled(
-                    text,
-                    selected_style(app.wifi.selected == cursor),
-                ));
             }
             if row.role == WifiRole::Unknown {
                 lines.push(Line::styled(
@@ -913,32 +891,60 @@ pub(crate) fn render_wifi(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut 
             }
         }
     }
-    let offset = super::layout::focused_lines_offset(&lines, inner.height);
-    let visible_start = offset.max(radio_start);
-    let visible_end = (offset + inner.height as usize).min(radio_start + app.wifi.rows.len());
-    if visible_start < visible_end {
+    let details = (lines.len() as u16).min(inner.height.saturating_sub(2));
+    let [list, info] = ratatui::layout::Layout::vertical([
+        ratatui::layout::Constraint::Min(1),
+        ratatui::layout::Constraint::Length(details),
+    ])
+    .areas(inner);
+    let count = app.wifi.rows.len();
+    let visible = list.height.saturating_sub(1) as usize;
+    let offset = (app.wifi.selected_radio + 1).saturating_sub(visible);
+    if count > 0 {
+        let header = Line::styled(
+            format!("  {:<17} {:<16} Status", "Interface", "Role"),
+            Style::default()
+                .fg(theme::MUTED)
+                .add_modifier(Modifier::BOLD),
+        );
+        let rows = app
+            .wifi
+            .rows
+            .iter()
+            .enumerate()
+            .skip(offset)
+            .take(visible)
+            .map(|(index, row)| {
+                let active = index == app.wifi.selected_radio;
+                let marker = if active { "▶" } else { " " };
+                let text = format!(
+                    "{marker} {:<17} {:<16} {}",
+                    row.interface,
+                    role_label(row.role),
+                    describe_row_state(row)
+                );
+                if active {
+                    Line::styled(text, super::layout::selected_row())
+                } else {
+                    Line::from(text)
+                }
+            });
+        frame.render_widget(
+            Paragraph::new(std::iter::once(header).chain(rows).collect::<Vec<_>>()),
+            list,
+        );
         app.ui.list_area = Some(Rect::new(
-            inner.x,
-            inner.y + (visible_start - offset) as u16,
-            inner.width,
-            (visible_end - visible_start) as u16,
+            list.x,
+            list.y + 1,
+            list.width,
+            visible.min(count) as u16,
         ));
-        app.ui.list_scroll_offset = visible_start - radio_start;
+        app.ui.list_scroll_offset = offset;
     }
-    app.ui.list_count = app.wifi.rows.len();
+    app.ui.list_count = count;
     app.ui.list_row_height = 1;
-    for (line, slot) in button_rows {
-        if line >= offset && line < offset + inner.height as usize {
-            app.ui.buttons.push((
-                Rect::new(inner.x, inner.y + (line - offset) as u16, inner.width, 1),
-                slot,
-            ));
-        }
-    }
-    frame.render_widget(
-        Paragraph::new(lines.into_iter().skip(offset).collect::<Vec<_>>()),
-        inner,
-    );
+    frame.render_widget(Paragraph::new(lines), if count == 0 { inner } else { info });
+    bar.render(frame, controls, &mut app.ui, selected, warnings.as_slice());
 }
 
 pub(crate) fn open_radio(app: &mut TuiApp, index: usize) {

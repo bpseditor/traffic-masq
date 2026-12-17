@@ -169,21 +169,63 @@ Build or unpack a release with both binaries in the same directory, then run:
 sudo ./traffic-masqd install
 ```
 
-The installer uses an English-language wizard. Its defaults grant TUI access
-to the user who invoked sudo (or root alone if that user is unknown), select
-routing dependencies, install missing packages, start the daemon and enable
-boot autostart. Advanced settings and password setup are deferred. Review the
-plan at the final prompt before applying it.
+A new interactive installation with the standard paths offers three choices.
 
-Set the password afterward with `sudo /usr/local/bin/traffic-masq`. Initial setup
-requires a local root client; there is no default password. Select Wi-Fi or
-WireGuard dependency presets if needed. Enter presets as one comma-separated
-list (`router,wifi-ap`, for example), or `none` to skip dependency checks.
+- **Recommended** grants access to the non-root user who invoked sudo, or
+  keeps root-only access if no such user is available. It checks routing
+  dependencies and proposes installing any missing packages. Review the
+  summary, use `d` for details and press Enter to install. The installer
+  starts the daemon, enables autostart on supported systems and opens the
+  local TUI. It leaves network interfaces with their current owners.
+- **Custom** opens the full wizard for dependency presets, local access,
+  service startup, paths, optional management DHCP and initial credentials.
+- **Cancel** exits before installation.
+
+Existing configurations and explicit options such as `--user`, `--dhcp-client`
+and `--init-system none` go directly to the detailed wizard. With `--dry-run`
+the installer prints the full plan and exits without launching the client.
+
+If you deferred setup, leave the daemon running and open the local client with
+`sudo /usr/local/bin/traffic-masq`. Choose a device password of at least 12
+characters. Leave the new password blank to cancel and resume later. There is
+no default password.
+
+After local password creation, **Setup** offers Ethernet to Wi-Fi, Wi-Fi to
+Ethernet, VPN gateway and wired router guides. Monitoring opens dashboard
+statistics. Manual configuration opens the dashboard. Use **g** on the local
+dashboard to reopen the guide. It remembers your current step during this
+session. Select steps with Up/Down, click a row or press Enter to open it.
+On interface steps, Left/Right or a click on the focus row chooses which link
+to highlight in the editor. Selecting a link does not change its owner.
+Use the normal review and commit controls before continuing. Finish editing
+or handling pending changes before returning to setup. Esc returns to the
+task list, then closes the guide.
+
+For **Share Ethernet over Wi-Fi**, choose **Create a Wi-Fi access point**.
+Setup selects a single wired IPv4 default route when available. Choose the
+input explicitly if there are several. Use a free radio with hostapd installed.
+If the radio is currently your Wi-Fi connection, verify wired management and
+release the radio from its current manager before you continue.
+
+Review and confirm the Output role on a new adapter. Enter the network name,
+WPA2 password and two-letter country code. Setup suggests a /24 outside
+observed addresses and non-default routes, enables DHCP with the configured DNS
+defaults and uses 2.4 GHz channel 6. F4 switches to manual AP settings.
+Check that a client can join and obtain an address before confirming the AP.
+Setup then prepares a separate masquerade rule for review. Apply it, check
+Internet access from a client and confirm before the timer expires.
+Rolling back sharing leaves the previously confirmed Wi-Fi settings in place.
+
+In Custom mode, select Wi-Fi or WireGuard dependency presets if needed. Enter presets as one
+comma-separated list (`router,wifi-ap`, for example), or `none` to skip dependency checks.
 Presets install prerequisites only. The wizard separately offers to configure
 the built-in DHCP client on a selected Ethernet interface when creating a new
 configuration.
 
-For unattended installation, specify user access and password setup:
+For unattended installation, specify user access and password setup. On Debian,
+install `hostapd` before running the Wi-Fi AP example below. If a selected
+Wi-Fi package is missing, the installer refuses `--install-deps` with apt
+because package hooks can start competing services.
 
 ```sh
 sudo ./traffic-masqd install --non-interactive --user alex \
@@ -409,6 +451,24 @@ initially checked for new interfaces; existing saved policies are preserved.
 Uncheck it and open **Advanced** to enter a fixed MAC or generate a fixed address
 once. See [MAC policy and rotation rules](configuration.md#interface-mac-address).
 Help follows the selected field, and **Review changes** stays at the bottom.
+From the DHCP server or client list, press **i** to edit the selected port.
+Closing the port editor returns you to the same list. In the server list, press
+**l** to view the selected port’s leases and **Esc** to return.
+
+Press **s** on a managed Output in the DHCP server list to start Internet sharing.
+Check the selected LAN and default uplink, then press **v** to review the draft.
+**Esc** in the new connection form returns to the DHCP list. If the LAN already
+has sharing rules, **s** selects the first matching rule in Internet sharing.
+Without a separate default uplink, choose an exit manually in **Route → Internet sharing**.
+
+The DHCP client list includes present ports even before a policy is configured.
+Use **↑/↓** to see lease details and available actions for each port.
+
+Press **Esc** to leave an unchanged editor. In the interface, AP, Wi-Fi profile,
+DHCP server, DHCP client and router settings editors, **Esc** with unsaved edits opens a prompt.
+Press **Esc** again or **D** to discard those edits, or **C** to continue editing.
+These shortcuts apply only to the unsaved edits prompt.
+
 Leaving a changed interface or AP editor offers **Keep draft**, **Discard edits**, or **Continue editing**. Drafts
 remain in memory for this TUI session, including entered AP credentials; reopen
 the same interface or AP profile to resume. Closing the TUI loses these drafts.
@@ -429,6 +489,19 @@ action. **r** retries rollback; Esc or **b** returns to the list. A failed
 retry keeps the transaction and displays its error; returning to the list does
 not cancel or discard recovery. If the commit outcome is unknown, only Back is
 available until durable recovery is resolved.
+
+If router and interface recovery have both stopped, try **Router / VPN**
+first. The daemon checks the dependencies before restoring the router.
+After it settles, the other pending rows can be handled individually.
+
+While waiting for confirmation, **r** requests immediate rollback. After a
+failed rollback, press **c** or click **Force cancel** on the recovery screen.
+The dialog defaults to returning without action. Select **Force cancel** with
+the arrow keys and press Enter to authorize one final restore. It may interrupt
+connectivity. If only a sharing refresh needs a missing link or gateway, the
+router can resume accepting changes while it waits. Otherwise a failed final
+attempt stops automatic retries and keeps the affected resources protected.
+Fix the reported problem and use **Retry rollback** to resume.
 
 ### Routes and Internet sharing
 
@@ -461,7 +534,9 @@ its section labels:
 - **Routes** edits destinations, gateways, interfaces, tables and metrics.
 - **Internet sharing** lists independent connections in **From / Through / NAT /
   Source subnet** columns. Select a row and **Edit**, or choose **Add** or **Delete**.
-  Up/Down selects rows; Tab switches to actions; Left/Right selects an action.
+  Press **Enter** on an empty list to add the first connection. Use **a** to
+  add another, **↑/↓** to select a row and **v** to review the router draft.
+  Tab switches to actions and Left/Right selects an action.
 - **Topology** shows configured connections and observed default routes. This is
   a configuration overview, not a verified packet path.
 - **Port forwarding** maps incoming IPv4 TCP/UDP ports to another host, with
@@ -470,12 +545,17 @@ its section labels:
 In the sharing editor, choose **Traffic from**, **Internet through** and
 **Masquerade**. **Advanced** reveals the optional IPv4 **Source subnet**; leaving
 it empty means any source. A scope such as `192.168.10.0/24` restricts both
-forwarding and NAT. Enter on **Save connection** stages the change. Editing an
+forwarding and NAT. **Save to draft** stages the change and returns to the list.
+**Review all changes** stages the connection and opens the router plan. Editing an
 existing connection replaces that row, including when its interfaces change.
 Esc cancels the current editor without discarding earlier staged changes.
 
 From a selected route, press **n** or **Share via: n** to start a new sharing
-connection with the route's output interface filled in. The resulting rule is
+connection with the route's output interface filled in. Check the endpoints,
+NAT and source subnet. Press **v** to review all pending changes, including
+earlier edits. In the source subnet field, press **Enter** first to finish typing.
+Review leaves the network unchanged until you explicitly apply the plan.
+The resulting rule is
 independent of the route: changing or deleting that route does not rewrite the
 sharing rule.
 
@@ -949,6 +1029,14 @@ The API uses `managed` for ownership and `allow_management_change` for confirmat
 Test configuration changes on a separate Linux host before production use.
 
 ### Dashboard and convergence diagnostics
+
+The dashboard shows the lowest-metric IPv4 default route in the main table
+and up to two saved sharing rules. The count beside them covers additional
+rules. These settings alone do not verify Internet connectivity.
+Press **s** to inspect sharing, **p** to review pending changes or **g** to
+open the local setup guide. Select an interface and press **i** to inspect
+it or **d** to open its DHCP server settings in the list. Direct mode
+only supports inspection of local interfaces.
 
 The dashboard's **Interfaces stat** panel shows link activity and
 `traffic-masq:on/off/?` (managed, unmanaged, or ownership unavailable).

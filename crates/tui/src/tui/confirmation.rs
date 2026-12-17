@@ -34,11 +34,66 @@ pub(super) fn key_for_slot(slot: usize) -> Option<KeyCode> {
     }
 }
 
+// Only editor exit dialogs opt into quick discard. Esc must keep cancelling
+// confirmations for network operations and saved configuration deletion.
+pub(super) fn discard_key(screen: Screen, dialog: &Dialog) -> Option<KeyCode> {
+    match screen {
+        Screen::InterfaceEditor | Screen::WifiEditor if dialog.secondary.is_some() => {
+            Some(KeyCode::Delete)
+        }
+        Screen::WifiProfileEditor
+        | Screen::DhcpEditor
+        | Screen::DhcpClientEditor
+        | Screen::RouterSettings => Some(KeyCode::Enter),
+        _ => None,
+    }
+}
+
+pub(super) fn recovery_target(app: &TuiApp) -> Option<(Screen, String)> {
+    let token = match app.screen {
+        Screen::RouterPending => {
+            &app.router_ui
+                .router_pending
+                .as_ref()
+                .filter(|v| v.recovery_required() && !v.commit_indeterminate())?
+                .token
+        }
+        Screen::PendingChange => {
+            &app.confirmation
+                .pending
+                .as_ref()
+                .filter(|v| !v.can_commit() && v.can_rollback())?
+                .token
+        }
+        _ => return None,
+    };
+    Some((app.screen, token.clone()))
+}
+
 pub(super) fn current(app: &TuiApp) -> Option<Dialog> {
+    if let Some((screen, _)) = &app.confirmation.force_cancel {
+        let scope = if *screen == Screen::RouterPending {
+            "Router: sharing may wait for a missing link or gateway."
+        } else {
+            "Interface: services must be restored before it can be released."
+        };
+        return Some(Dialog {
+            title: "Force cancel failed change?",
+            action: "Force cancel",
+            secondary: None,
+            lines: vec![
+                scope.into(),
+                "One final restore may interrupt your connection.".into(),
+                "Automatic retries stop if it fails. Unresolved resources stay locked for manual recovery.".into(),
+                "Saved configuration will not change. Esc goes back.".into(),
+            ],
+        });
+    }
     match app.screen {
         Screen::WifiProfiles | Screen::WifiApProfiles => super::wifi::profile_delete_dialog(app),
         Screen::WifiEditor => super::wifi::discard_confirmation(app),
         Screen::WifiProfileEditor => super::wifi::profile_exit_confirmation(app),
+        Screen::DhcpEditor => super::dhcp::exit_confirmation(app),
         Screen::DhcpClientEditor => super::dhcp_client_editor::exit_confirmation(app),
         Screen::RouterSettings => super::router_settings::exit_confirmation(app),
         Screen::InterfaceEditor => super::interfaces::confirmation(app),
@@ -67,6 +122,18 @@ impl Dialog {
         ui: &mut UiLayout,
         focus: usize,
         scroll: u16,
+    ) {
+        self.render_with_back(frame, area, ui, focus, scroll, "Cancel");
+    }
+
+    pub(super) fn render_with_back(
+        &self,
+        frame: &mut ratatui::Frame<'_>,
+        area: Rect,
+        ui: &mut UiLayout,
+        focus: usize,
+        scroll: u16,
+        back: &str,
     ) {
         let block = panel(&format!("{} · PgUp/PgDn: details", self.title));
         let inner = block.inner(area);
@@ -98,7 +165,7 @@ impl Dialog {
                 if self.secondary.is_some() {
                     "[Continue editing]".into()
                 } else {
-                    "[Cancel]".into()
+                    format!("[{back}]")
                 },
             ),
         ];
@@ -270,8 +337,7 @@ pub(super) fn discard_edits_dialog(title: &'static str, target: String) -> Dialo
         secondary: None,
         lines: vec![
             target,
-            "Unsaved edits will be discarded. No changes are applied. Esc returns to editing."
-                .into(),
+            "Esc or D discards unsaved edits. C continues editing. No changes are applied.".into(),
         ],
     }
 }

@@ -1,5 +1,5 @@
 use crossterm::event::KeyCode;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
@@ -426,8 +426,37 @@ pub(crate) fn render_vpn(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut T
     });
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let regions = Layout::vertical([Constraint::Min(1), Constraint::Length(3)]).split(inner);
-    let content = regions[0];
+    let actions = actions(app.screen);
+    let labels = actions.iter().map(|focus| match focus {
+        VpnFocus::Connect if standalone_selected(app) => "[Disconnect]",
+        VpnFocus::Connect => "[Connect]",
+        VpnFocus::Details => "[Open profile]",
+        VpnFocus::Edit => "[Edit config]",
+        VpnFocus::Create => "[Create]",
+        VpnFocus::Import => "[Import]",
+        VpnFocus::Settings => "[VPN settings]",
+        VpnFocus::Delete => "[Delete profile]",
+        VpnFocus::Route => "[Open Route]",
+        VpnFocus::ToggleEnabled if app.vpn.enabled == Some(true) => "[Disable VPN]",
+        VpnFocus::ToggleEnabled => "[Enable VPN]",
+        VpnFocus::Autoconnect => "[Autoconnect on/off]",
+        VpnFocus::Attempts => "[Attempts +1]",
+        VpnFocus::Fallback => "[Failure action]",
+        VpnFocus::List => unreachable!(),
+    });
+    let bar = super::layout::ActionBar::new(inner.width, labels);
+    let [content, controls] = bar.split(inner);
+    let selected = actions.iter().position(|focus| app.vpn.focus == *focus);
+    let warnings = actions
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| match f {
+            VpnFocus::Delete => Some(i),
+            VpnFocus::ToggleEnabled if app.vpn.enabled == Some(true) => Some(i),
+            VpnFocus::Connect if standalone_selected(app) => Some(i),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
     let mut lines = vec![Line::styled(
         match app.vpn.enabled {
             Some(true) => "VPN enabled",
@@ -590,7 +619,7 @@ pub(crate) fn render_vpn(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut T
                     connection_state(app, &profile.name)
                 ),
                 if selected {
-                    Style::default().fg(theme::ACCENT)
+                    super::layout::selected_row()
                 } else {
                     Style::default()
                 },
@@ -603,64 +632,7 @@ pub(crate) fn render_vpn(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut T
         super::layout::wrap_lines(lines, content.width)
     };
     frame.render_widget(Paragraph::new(lines), content);
-    let mut x = regions[1].x;
-    let mut y = regions[1].y;
-    for (slot, focus) in actions(app.screen).iter().enumerate() {
-        let label = match focus {
-            VpnFocus::Connect if standalone_selected(app) => "[Disconnect]",
-            VpnFocus::Connect => "[Connect]",
-            VpnFocus::Details => "[Open profile]",
-            VpnFocus::Edit => "[Edit config]",
-            VpnFocus::Create => "[Create]",
-            VpnFocus::Import => "[Import]",
-            VpnFocus::Settings => "[VPN settings]",
-            VpnFocus::Delete => "[Delete profile]",
-            VpnFocus::Route => "[Open Route]",
-            VpnFocus::ToggleEnabled if app.vpn.enabled == Some(true) => "[Disable VPN]",
-            VpnFocus::ToggleEnabled => "[Enable VPN]",
-            VpnFocus::Autoconnect => "[Autoconnect on/off]",
-            VpnFocus::Attempts => "[Attempts +1]",
-            VpnFocus::Fallback => "[Failure action]",
-            VpnFocus::List => continue,
-        };
-        let width = label.len() as u16;
-        if x + width > regions[1].right() {
-            x = regions[1].x;
-            y += 1;
-        }
-        let rect = Rect::new(x, y, width.min(regions[1].width), 1).intersection(regions[1]);
-        if rect.is_empty() {
-            continue;
-        }
-        app.ui.buttons.push((rect, slot));
-        frame.render_widget(
-            Paragraph::new(label).style(if app.vpn.focus == *focus {
-                Style::default()
-                    .fg(theme::SELECTED_FG)
-                    .bg(theme::SELECTED_BG)
-            } else {
-                Style::default().fg(theme::ACCENT)
-            }),
-            rect,
-        );
-        x += width + 1;
-    }
-    frame.render_widget(
-        Paragraph::new(
-            if app.screen == Screen::Vpn && app.vpn.focus == VpnFocus::List {
-                "r: refresh | Enter: connect / disconnect | Tab: actions | Esc: back"
-            } else {
-                "r: refresh | Enter: activate action | Esc: back"
-            },
-        )
-        .style(Style::default().fg(theme::MUTED)),
-        Rect::new(
-            regions[1].x,
-            regions[1].bottom().saturating_sub(1),
-            regions[1].width,
-            1,
-        ),
-    );
+    bar.render(frame, controls, &mut app.ui, selected, &warnings);
 }
 
 pub(crate) fn render_vpn_import(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiApp) {
@@ -677,6 +649,7 @@ pub(crate) fn render_vpn_import(frame: &mut ratatui::Frame<'_>, area: Rect, app:
     let style = Style::default().fg(theme::ACCENT);
     let mut lines = Vec::new();
     let mut interactions = Vec::new();
+    let mut buttons = Vec::new();
     if let Some((directory, names)) = &editor.sources {
         lines.push(Line::from(format!("WireGuard configs: {directory}")));
         lines.push(Line::from(
@@ -764,6 +737,10 @@ pub(crate) fn render_vpn_import(frame: &mut ratatui::Frame<'_>, area: Rect, app:
                     Refresh => "Refresh",
                     _ => unreachable!("text fields handled above"),
                 };
+                if *field != Forwarding {
+                    buttons.push((slot, label));
+                    continue;
+                }
                 interactions.push((row, slot));
                 super::layout::field_row(label, selected, style)
             }
@@ -806,6 +783,12 @@ pub(crate) fn render_vpn_import(frame: &mut ratatui::Frame<'_>, area: Rect, app:
     lines.push(Line::from(
         "Arrows/Tab: focus | Enter/Space: action | Esc: cancel",
     ));
+    let bar = super::layout::ActionBar::mapped(inner.width, buttons);
+    let [inner, controls] = bar.split(inner);
+    let selected = editor
+        .fields()
+        .iter()
+        .position(|field| *field == editor.field);
     let offset = super::layout::focused_lines_offset(&lines, inner.height) as u16;
     for (row, slot) in interactions {
         if row >= offset && row - offset < inner.height {
@@ -817,6 +800,7 @@ pub(crate) fn render_vpn_import(frame: &mut ratatui::Frame<'_>, area: Rect, app:
     }
     frame.render_widget(block, area);
     frame.render_widget(Paragraph::new(lines).scroll((offset, 0)), inner);
+    bar.render(frame, controls, &mut app.ui, selected, &[]);
 }
 
 pub(crate) fn enter_list(app: &mut TuiApp) {

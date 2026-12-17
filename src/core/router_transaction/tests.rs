@@ -101,6 +101,7 @@ struct FakeSubsystems {
     rollback_credentials_restored: StdMutex<Vec<bool>>,
     prepare_fail: std::sync::atomic::AtomicBool,
     prepare_attempts: std::sync::atomic::AtomicUsize,
+    missing_gateway: std::sync::atomic::AtomicBool,
     drifted: StdMutex<bool>,
     retained: StdMutex<Vec<Vec<String>>>,
     rollback_secret: StdMutex<Option<std::path::PathBuf>>,
@@ -123,6 +124,7 @@ impl FakeSubsystems {
             rollback_credentials_restored: StdMutex::new(Vec::new()),
             prepare_fail: std::sync::atomic::AtomicBool::new(false),
             prepare_attempts: std::sync::atomic::AtomicUsize::new(0),
+            missing_gateway: Default::default(),
             drifted: StdMutex::new(false),
             retained: StdMutex::new(Vec::new()),
             rollback_secret: StdMutex::new(None),
@@ -248,6 +250,16 @@ impl RouterSubsystems for FakeSubsystems {
             requires_apply: true,
         })
     }
+    async fn recovery_owners(&self) -> Option<Vec<String>> {
+        Some(
+            self.retained
+                .lock()
+                .unwrap()
+                .last()
+                .cloned()
+                .unwrap_or_default(),
+        )
+    }
     async fn retain_router_interfaces(&self, interfaces: &[String]) {
         self.retained.lock().unwrap().push(interfaces.to_vec());
     }
@@ -313,6 +325,11 @@ impl RouterSubsystems for FakeSubsystems {
         self.fail_if_matched("rollback_dhcp", &self.rollback_fail)
     }
     async fn refresh_restored_dataplane(&self, _: &RouterDataplaneSnapshot) -> Result<()> {
+        if self.missing_gateway.load(Ordering::SeqCst) {
+            return Err(
+                crate::firewall::sharing::SharingUnavailable::DefaultRoute("wan0".into()).into(),
+            );
+        }
         self.fail_if_matched("refresh_restored_dataplane", &self.rollback_fail)
     }
     async fn rollback_dataplane(&self, snapshot: &RouterDataplaneSnapshot) -> Result<()> {
@@ -337,6 +354,11 @@ impl RouterSubsystems for FakeSubsystems {
         self.record("health_dhcp")
     }
     async fn health_dataplane(&self, _: &crate::core::router::RouterDesired) -> Result<()> {
+        if self.missing_gateway.load(Ordering::SeqCst) {
+            return Err(
+                crate::firewall::sharing::SharingUnavailable::DefaultRoute("wan0".into()).into(),
+            );
+        }
         self.record("health_dataplane")
     }
     async fn quiesce_uplink_dhcp(
@@ -2249,6 +2271,15 @@ async fn operator_cancel_failure_retains_recovery_until_explicit_retry() {
 
 #[tokio::test]
 async fn sharing_snapshot_reopens_and_finalization_failure_retains_recovery_until_retry() {
+    sharing_restart(false).await;
+}
+
+#[tokio::test]
+async fn force_cancel_only_defers_missing_refresh_after_verified_snapshot_restore() {
+    sharing_restart(true).await;
+}
+
+async fn sharing_restart(force: bool) {
     let fake = FakeSubsystems::new();
     let (coordinator, overrides, directory) = coordinator_with(fake.clone()).await;
     let candidate = build_candidate(&overrides).await;
@@ -2321,6 +2352,41 @@ async fn sharing_snapshot_reopens_and_finalization_failure_retains_recovery_unti
                 .unwrap()
     );
     *fake.rollback_fail.lock().unwrap() = None;
+    if force {
+        fake.missing_gateway.store(true, Ordering::SeqCst);
+        fake.fail_rollback("rollback_routes");
+        assert!(restored.force_cancel("sharing-restart").await.is_err());
+        assert!(restored.inner.journal.exists());
+        assert!(restored.recovery().stopped(&restored.inner.journal));
+        let before = fake.events();
+        assert!(!restored.rollback_timeout_fired("sharing-restart").await);
+        assert!(restored.force_cancel("stale").await.is_err());
+        assert_eq!(before, fake.events());
+        *fake.rollback_fail.lock().unwrap() = None;
+        let reopened_again = RuntimeOverrideManager::load(directory.path(), &base_config())
+            .await
+            .unwrap();
+        let recovered = RouterTransactionCoordinator::new(
+            restored.manager(),
+            reopened_again.clone(),
+            Duration::from_secs(60),
+        );
+        assert!(recovered.recover().await.is_err());
+        assert_eq!(before, fake.events());
+        assert!(recovered.force_cancel("sharing-restart").await.unwrap());
+        assert_eq!(recovered.status().await, CoordinatorStatus::Idle);
+        assert!(!recovered.inner.journal.exists());
+        assert_eq!(reopened_again.committed_revision().await, 0);
+        fake.missing_gateway.store(false, Ordering::SeqCst);
+        let plan = recovered
+            .plan(build_candidate(&reopened_again).await)
+            .await
+            .unwrap();
+        let next = recovered.apply(plan).await.unwrap();
+        assert!(recovered.force_cancel(&next).await.is_err());
+        recovered.commit(&next).await.unwrap();
+        return;
+    }
     restored.rollback().await.unwrap();
     assert!(!restored.inner.journal.exists());
     let plan = restored
@@ -2329,4 +2395,124 @@ async fn sharing_snapshot_reopens_and_finalization_failure_retains_recovery_unti
         .unwrap();
     let token = restored.apply(plan).await.unwrap();
     restored.commit(&token).await.unwrap();
+}
+
+#[tokio::test]
+async fn missing_sharing_gateway_defers_repair_before_journal_and_keeps_admission_open() {
+    let fake = FakeSubsystems::new();
+    let (coordinator, overrides, _directory) = coordinator_with(fake.clone()).await;
+    let candidate = build_candidate(&overrides).await;
+    overrides.commit_candidate(&candidate).await.unwrap();
+    let desired = candidate.desired().clone();
+    fake.missing_gateway.store(true, Ordering::SeqCst);
+    for _ in 0..=recovery_control::MAX_ATTEMPTS {
+        let error = coordinator
+            .reconcile_dataplane(desired.clone())
+            .await
+            .unwrap_err();
+        assert!(error.is::<crate::firewall::sharing::SharingUnavailable>());
+        assert_eq!(coordinator.status().await, CoordinatorStatus::Idle);
+        assert!(!coordinator.inner.journal.exists());
+        assert!(coordinator.view().await.token.is_none());
+    }
+    assert_eq!(fake.prepare_attempts.load(Ordering::SeqCst), 0);
+    assert!(!fake
+        .events()
+        .iter()
+        .any(|e| e.starts_with("apply_") || e.starts_with("rollback_")));
+    fake.missing_gateway.store(false, Ordering::SeqCst);
+    coordinator.reconcile_dataplane(desired).await.unwrap();
+    assert_eq!(coordinator.last_applied_revision(), Some(1));
+    assert_eq!(overrides.committed_revision().await, 1);
+}
+
+#[tokio::test]
+async fn separate_recovery_refuses_overlap_unknown_ownership_and_changed_evidence() {
+    for case in [
+        "candidate",
+        "runtime",
+        "ownership",
+        "corrupt",
+        "replaced",
+        "commit",
+        "secret",
+    ] {
+        let fake = FakeSubsystems::new();
+        let (original, overrides, dir) = coordinator_with(fake.clone()).await;
+        let plan = original
+            .plan(build_candidate(&overrides).await)
+            .await
+            .unwrap();
+        let token = original.apply(plan).await.unwrap();
+        original.inner.timer_epoch.fetch_add(1, Ordering::SeqCst);
+        let reopened = RuntimeOverrideManager::load(dir.path(), &base_config())
+            .await
+            .unwrap();
+        let restored = RouterTransactionCoordinator::new(
+            original.manager(),
+            reopened,
+            Duration::from_secs(60),
+        );
+        let recovery = restored.recovery();
+        let root = dir.path();
+        let store =
+            crate::state::private_store::PrivateJsonDirectory::open(root, "interface-transactions")
+                .unwrap();
+        let name = if case == "candidate" { "lan0" } else { "lan2" };
+        let path = store.directory().join(format!("{name}.json"));
+        let mut bytes = serde_json::to_vec(&serde_json::json!({
+            "version":3,"token":"other", "snapshot":{"name":name,"was_up":false,"ipv4_addresses":[]}
+        }))
+        .unwrap();
+        if case == "corrupt" {
+            bytes = b"invalid".to_vec();
+        }
+        store.write(name, &bytes).unwrap();
+        recovery
+            .stop(
+                &path,
+                recovery_control::FailureKind::Transient,
+                "unavailable",
+            )
+            .await
+            .unwrap();
+        assert!(restored.recover().await.is_err());
+        assert!(recovery.stopped(&restored.inner.journal));
+        match case {
+            "runtime" => fake.retained.lock().unwrap().push(vec![name.into()]),
+            "ownership" => {
+                recovery.block_interface_nonretryable(root, name, &path, "foreign owner".into())
+            }
+            "replaced" => {
+                bytes.push(b' ');
+                store.write(name, &bytes).unwrap();
+            }
+            "commit" => recovery.fence_commit(root, "ambiguous".into()),
+            "secret" => restored
+                .provisioning_secrets()
+                .stage(std::collections::BTreeMap::from([(
+                    name.into(),
+                    (crate::wifi::store::WifiCredentialRole::Ap, None),
+                )]))
+                .await
+                .unwrap(),
+            _ => {}
+        }
+        let attempts = recovery.progress(&restored.inner.journal).unwrap().attempts;
+        assert!(
+            restored.rollback_with_token(&token).await.is_err(),
+            "{case}"
+        );
+        assert!(restored.force_cancel(&token).await.is_err(), "{case}");
+        assert_eq!(
+            attempts,
+            recovery.progress(&restored.inner.journal).unwrap().attempts
+        );
+        assert!(restored.inner.journal.is_file());
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+        assert!(
+            !fake.events().iter().any(|e| e.starts_with("rollback_")),
+            "{case}"
+        );
+    }
 }

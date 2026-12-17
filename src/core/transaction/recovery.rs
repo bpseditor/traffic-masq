@@ -220,6 +220,9 @@ async fn recover_interface_journals(
                 );
                 return recovery.retire(&path).await;
             }
+            if new_session && recovery.final_pass_stopped(&path).await? {
+                anyhow::bail!("final cancellation stopped; explicit recovery required");
+            }
             // A daemon restart starts a new bounded restoration attempt.
             // Historical failures are evidence, not proof that the current
             // environment still prevents cancellation. Background retries

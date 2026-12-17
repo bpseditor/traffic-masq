@@ -22,6 +22,49 @@ pub(super) struct View {
     list: ListState,
 }
 
+impl View {
+    pub(super) fn status_known(&self) -> bool {
+        self.error.is_none()
+    }
+    pub(super) fn recovery_hint(&self) -> Option<&'static str> {
+        if !self.status_known() {
+            return None;
+        }
+        match self.router.as_ref()?.status {
+            CoordinatorStatus::RollbackFailed => {
+                Some("Router rollback failed · [p] Retry or force cancel")
+            }
+            CoordinatorStatus::RecoveryRequired => {
+                Some("Router recovery required · [p] Retry or force cancel")
+            }
+            CoordinatorStatus::CommitIndeterminate => {
+                Some("Router commit outcome unknown · [p] Check details")
+            }
+            CoordinatorStatus::RecoveredButJournalCleanupPending => {
+                Some("Router journal cleanup pending · [p] Check details")
+            }
+            CoordinatorStatus::Idle | CoordinatorStatus::Pending => None,
+        }
+    }
+}
+
+// Interface convergence waits for the router to settle. This hint does
+// not assert that the daemon will find the two scopes independent.
+fn router_first(app: &TuiApp) -> bool {
+    app.dashboard.pending_known
+        && app.pending_transactions.error.is_none()
+        && app
+            .pending_transactions
+            .router
+            .as_ref()
+            .is_some_and(|router| router.status == CoordinatorStatus::RecoveryRequired)
+        && app
+            .dashboard
+            .pending_network_changes
+            .iter()
+            .any(|change| !change.can_commit() && change.can_rollback())
+}
+
 fn tokens(app: &TuiApp) -> Vec<String> {
     let mut tokens: Vec<_> = app
         .dashboard
@@ -70,7 +113,14 @@ pub(super) async fn refresh(app: &mut TuiApp, client: &ApiClient) {
         .as_ref()
         .is_some_and(|selected| tokens.contains(selected))
     {
-        app.pending_transactions.selected = tokens.first().cloned();
+        app.pending_transactions.selected = if router_first(app) {
+            app.pending_transactions
+                .router
+                .as_ref()
+                .map(|r| r.token.clone())
+        } else {
+            tokens.first().cloned()
+        };
     }
 }
 
@@ -89,7 +139,11 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
                 change.expires_at_unix.saturating_sub(now)
             )
         } else if change.can_rollback() {
-            "Recovery required | retry rollback".into()
+            if router_first(app) {
+                "Recovery paused | try Router / VPN first".into()
+            } else {
+                "Recovery required | Enter to retry or force cancel".into()
+            }
         } else {
             "Commit outcome unknown | rollback blocked".into()
         };
@@ -105,9 +159,18 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
         ..
     }) = &app.pending_transactions.router
     {
-        let timer = expires_at_unix
-            .map(|deadline| format!("rollback in {}s", deadline.saturating_sub(now)))
-            .unwrap_or_else(|| "deadline unavailable / recovery".into());
+        let timer = match status {
+            CoordinatorStatus::RecoveryRequired if router_first(app) => {
+                "Try first | Enter for actions".into()
+            }
+            CoordinatorStatus::RollbackFailed | CoordinatorStatus::RecoveryRequired => {
+                "Enter to retry or force cancel".into()
+            }
+            CoordinatorStatus::CommitIndeterminate => "rollback blocked".into(),
+            _ => expires_at_unix
+                .map(|deadline| format!("rollback in {}s", deadline.saturating_sub(now)))
+                .unwrap_or_else(|| "deadline unavailable / recovery".into()),
+        };
         rows.push(ListItem::new(format!(
             "Router / VPN | {status:?} | {timer} | {token}"
         )));
@@ -365,6 +428,33 @@ mod tests {
         assert_eq!(app.screen, Screen::RouterPending);
         assert_eq!(pending_deadline(&app), Some(deadline));
         assert_eq!(app.confirmation.pending_focus, 1);
+    }
+
+    #[tokio::test]
+    async fn separate_recovery_suggests_router_first_without_changing_user_selection() {
+        let reply = || Response::RouterPendingTransaction {
+            token: Some("router".into()),
+            status: CoordinatorStatus::RecoveryRequired,
+            rollback_failure: Some(vec!["failed".into()]),
+            recovery: None,
+            expires_at_unix: None,
+        };
+        let mock = test_api::mock(vec![reply(), reply()]).await;
+        let mut app = recovery_app(NetworkChangePhase::RecoveryRequired);
+        app.screen = Screen::PendingTransactions;
+        refresh(&mut app, &mock.client).await;
+        assert_eq!(app.pending_transactions.selected.as_deref(), Some("router"));
+        let text = list_text(&mut app);
+        assert!(text.contains("try Router / VPN first"));
+        assert!(text.contains("Try first | Enter for actions"));
+        handle_key(&mut app, KeyCode::Up, &mock.client).await;
+        refresh(&mut app, &mock.client).await;
+        assert_eq!(
+            app.pending_transactions.selected.as_deref(),
+            Some("from-another-window")
+        );
+        app.pending_transactions.error = Some("unavailable".into());
+        assert!(!router_first(&app));
     }
 
     #[tokio::test]

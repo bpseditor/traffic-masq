@@ -475,6 +475,11 @@ impl ControlService {
         };
         match router.rollback_with_token(&token).await {
             Ok(()) => Response::RouterRolledBack,
+            Err(error) if error.is::<crate::core::router_transaction::RecoveryConflict>() => {
+                Response::Error {
+                    message: error.to_string(),
+                }
+            }
             Err(error) => {
                 let coordinator = router.view().await;
                 if matches!(

@@ -2,8 +2,8 @@ use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Sparkline};
 
@@ -113,14 +113,28 @@ pub(crate) async fn handle_dashboard_key(
                 app.dashboard_ui.dashboard_statistics_index = app.dashboard.interfaces.len()
             }
         },
-        KeyCode::Enter => {
-            if app.dashboard_ui.dashboard_pane == DashboardPane::Statistics
-                && app.dashboard_ui.dashboard_statistics_index > 0
+        KeyCode::Char('s') if !direct => {
+            super::navigate_to_section(app, super::Section::Router, client, false).await;
+            super::router::select_pane(app, super::router::RouterPane::Sharing);
+        }
+        KeyCode::Enter | KeyCode::Char('i' | 'd') if !direct || key != KeyCode::Char('d') => {
+            let index = match app.dashboard_ui.dashboard_pane {
+                DashboardPane::Traffic => Some(app.interface_ui.selected_interface),
+                DashboardPane::Statistics => {
+                    app.dashboard_ui.dashboard_statistics_index.checked_sub(1)
+                }
+            };
+            if let Some(name) = index
+                .and_then(|i| app.dashboard.interfaces.get(i))
+                .map(|s| s.interface.name.clone())
             {
-                app.interface_ui.selected_interface =
-                    app.dashboard_ui.dashboard_statistics_index - 1;
+                super::setup::focus_link(app, &name);
             }
-            app.screen = Screen::InterfaceList;
+            app.screen = if key == KeyCode::Char('d') {
+                Screen::DhcpInterfaceList
+            } else {
+                Screen::InterfaceList
+            };
         }
         _ => {}
     }
@@ -961,59 +975,176 @@ fn format_bytes(bytes: u64) -> String {
     format_rate(bytes).trim_end_matches("/s").to_owned()
 }
 
+// Keep the saved router snapshot separate from edits in Route.
+pub(super) async fn refresh_sharing(app: &mut TuiApp, client: &ApiClient) {
+    use crate::tui::api::model::{Request, Response};
+    let revision = app.dashboard.intent_revision;
+    if revision.is_some()
+        && app.dashboard_ui.sharing_revision == revision
+        && app.dashboard_ui.saved_rules.is_some()
+    {
+        return;
+    }
+    app.dashboard_ui.saved_rules = match client.request(&Request::GetRouterConfig).await {
+        Ok(Response::RouterConfig { config }) => Some(config.forwarding.unwrap_or_default()),
+        _ => None,
+    };
+    app.dashboard_ui.sharing_revision = revision;
+}
+
+fn main_default(data: &DashboardData) -> Option<&RouteStatus> {
+    data.routes
+        .as_ref()?
+        .iter()
+        .filter(|r| r.destination.prefix_len() == 0 && r.table == 254)
+        .min_by_key(|r| r.metric.unwrap_or_default())
+}
+
 pub(crate) fn render_dashboard_summary(
     frame: &mut ratatui::Frame<'_>,
     area: Rect,
     app: &TuiApp,
     direct: bool,
 ) {
-    let block = panel("Overview");
+    let data = &app.dashboard;
+    let pending =
+        data.pending_network_changes.len() + usize::from(app.pending_transactions.router.is_some());
+    let vpn = match data.vpn_enabled {
+        Some(true) => "ON",
+        Some(false) => "OFF",
+        None => "?",
+    };
+    let pending_known = data.pending_known && app.pending_transactions.status_known();
+    let count = if pending_known {
+        pending.to_string()
+    } else {
+        "?".into()
+    };
+    let title = if direct {
+        format!(
+            "Overview · {} interfaces · read only",
+            data.interfaces.len()
+        )
+    } else {
+        format!(
+            "Overview · {} interfaces · VPN {vpn} · {count} pending [p]",
+            data.interfaces.len()
+        )
+    };
+    let block = panel(&title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-
-    let mode_text = if direct { "direct" } else { "daemon" };
-    let pending_count = app.dashboard.pending_network_changes.len()
-        + usize::from(app.pending_transactions.router.is_some());
-    let iface_count = app.dashboard.interfaces.len();
-    let (vpn_text, vpn_color) = match app.dashboard.vpn_enabled {
-        Some(true) => ("ON".to_string(), theme::GOOD),
-        Some(false) => ("OFF".to_string(), theme::MUTED),
-        None if direct => ("n/a".to_string(), theme::MUTED),
-        None => ("?".to_string(), theme::WARN),
+    let route = main_default(data);
+    let link = route.and_then(|r| r.output_interface.as_deref());
+    let uplink = match route {
+        Some(r) => {
+            let via = r.gateway.map(|ip| format!(" via {ip}")).unwrap_or_default();
+            format!("{}{via}", link.unwrap_or("unknown interface"))
+        }
+        None if data.routes.is_some() => "No default route in the main table".into(),
+        None => "Route data unavailable".into(),
     };
-
-    let card = |value: String, label: &'static str, color: Color| {
-        Paragraph::new(vec![
-            Line::styled(
-                value,
-                Style::default().fg(color).add_modifier(Modifier::BOLD),
-            ),
-            Line::styled(label, Style::default().fg(theme::MUTED)),
-        ])
-        .alignment(Alignment::Center)
-    };
-
-    let pending_color = if pending_count > 0 {
-        theme::WARN
+    let rules = app.dashboard_ui.saved_rules.as_deref();
+    let sharing = if direct {
+        "Unavailable in direct mode".into()
     } else {
-        theme::TEXT
+        match rules {
+            None => "Configuration unavailable".into(),
+            Some([]) => "No saved rules".into(),
+            Some(rows) => {
+                let mut labels = rows
+                    .iter()
+                    .take(2)
+                    .map(|rule| format!("{} → {}", rule.from, rule.to))
+                    .collect::<Vec<_>>()
+                    .join("   ");
+                if rows.len() > 2 {
+                    labels.push_str(&format!("   +{}", rows.len() - 2));
+                }
+                labels
+            }
+        }
     };
-
-    let cards = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Ratio(1, 4); 4])
-        .split(inner);
-
-    frame.render_widget(card(mode_text.to_string(), "mode", theme::ACCENT), cards[0]);
+    let missing = |name: &str| {
+        data.inventory.iter().flatten().any(|entry| {
+            entry.name == name
+                && !entry.observation_stale
+                && entry.presence == traffic_masq_protocol::InterfacePresence::Missing
+        })
+    };
+    let down = |name: &str| {
+        data.interfaces
+            .iter()
+            .find(|s| s.interface.name == name)
+            .is_some_and(|s| !s.interface.is_up)
+    };
+    let recovery = app.pending_transactions.recovery_hint().filter(|_| !direct);
+    let (note, color) = if let Some(hint) = recovery {
+        (hint.to_owned(), theme::BAD)
+    } else if !direct && pending > 0 {
+        (
+            "[p] Check pending changes and rollback timers".into(),
+            theme::WARN,
+        )
+    } else if !direct && !pending_known {
+        (
+            "[p] Check pending status · Some data unavailable".into(),
+            theme::WARN,
+        )
+    } else if data.error.is_some() {
+        (
+            "Some data may be stale · Ctrl+G for details".into(),
+            theme::WARN,
+        )
+    } else if let Some(name) = link.filter(|name| down(name)) {
+        (
+            format!("{name} is down · [i] Check interfaces"),
+            theme::WARN,
+        )
+    } else if !direct && app.router.staged {
+        ("[s] Review the unsaved router draft".into(), theme::WARN)
+    } else if let Some(name) = rules
+        .iter()
+        .flat_map(|rows| rows.iter())
+        .flat_map(|r| [&r.from, &r.to])
+        .find(|n| down(n) || missing(n))
+    {
+        let reason = if missing(name) { "missing" } else { "down" };
+        (
+            format!("{name} is {reason} · [s] Check sharing"),
+            theme::WARN,
+        )
+    } else if route.is_none() {
+        ("[i] Check uplink addressing and routes".into(), theme::WARN)
+    } else if direct {
+        ("[i] Inspect local interfaces".into(), theme::MUTED)
+    } else if rules.is_none() {
+        ("[s] Check sharing configuration".into(), theme::WARN)
+    } else if matches!(rules, Some([])) {
+        (
+            "[i] Set up LAN    [d] DHCP servers    [s] Share Internet".into(),
+            theme::ACCENT,
+        )
+    } else {
+        (
+            "[s] Inspect sharing    [d] DHCP servers    [i] Interfaces".into(),
+            theme::ACCENT,
+        )
+    };
+    let row = |label: &'static str, text: String, color| {
+        Line::from(vec![
+            Span::styled(format!("{label:<15}"), Style::default().fg(theme::MUTED)),
+            Span::styled(text, Style::default().fg(color)),
+        ])
+    };
     frame.render_widget(
-        card(iface_count.to_string(), "interfaces", theme::TEXT),
-        cards[1],
+        Paragraph::new(vec![
+            row("Default route", uplink, theme::TEXT),
+            row("Saved sharing", sharing, theme::TEXT),
+            row("Next", note, color),
+        ]),
+        inner,
     );
-    frame.render_widget(
-        card(pending_count.to_string(), "pending [p]", pending_color),
-        cards[2],
-    );
-    frame.render_widget(card(vpn_text, "vpn", vpn_color), cards[3]);
 }
 
 pub(crate) fn render_dashboard_traffic(
@@ -1035,8 +1166,14 @@ pub(crate) fn render_dashboard_traffic(
         return;
     }
 
-    let row_height = if area.height < 14 { 1 } else { 3 };
     let total = app.dashboard.interfaces.len();
+    let row_height = if area.height >= 14 {
+        3
+    } else if total <= usize::from(area.height.saturating_sub(2) / 2) {
+        2
+    } else {
+        1
+    };
     let max_visible = ((area.height.saturating_sub(2)) / row_height).max(1) as usize;
     let visible = total.min(max_visible);
     let max_offset = total.saturating_sub(visible);
@@ -1143,7 +1280,10 @@ fn render_traffic_row(
                 theme::WARN
             }),
         ),
-        Span::raw(format!(" · {state}   ")),
+        Span::raw(format!(" · {state}")),
+    ]);
+    let mut details = vec![
+        Span::raw("   "),
         Span::styled(
             format!("↓ {:>10}", format_rate(rx_rate)),
             Style::default().fg(theme::ACCENT),
@@ -1154,8 +1294,13 @@ fn render_traffic_row(
             Style::default().fg(theme::ACCENT_ALT),
         ),
         Span::raw("   "),
-    ]);
-    header.spans.extend(format_addresses(status));
+    ];
+    details.extend(format_addresses(status));
+    if area.height == 2 {
+        frame.render_widget(Paragraph::new(vec![header, Line::from(details)]), area);
+        return;
+    }
+    header.spans.extend(details);
     frame.render_widget(
         Paragraph::new(header),
         Rect::new(area.x, area.y, area.width, area.height.min(1)),

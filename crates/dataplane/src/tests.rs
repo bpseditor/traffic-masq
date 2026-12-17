@@ -2042,6 +2042,14 @@ async fn sharing_routes_survive_reopen_rebind_and_drift_without_touching_foreign
             && r.destination.is_some()));
     let saved: sharing::SharingRoutingSnapshot =
         serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+    assert_eq!(
+        saved.recovery_interfaces().unwrap(),
+        ["eth0", "lan0", "lan1", "lo"].map(String::from).into()
+    );
+    let mut broken = serde_json::to_value(&saved).unwrap();
+    broken["interfaces"] = serde_json::json!({});
+    let broken: sharing::SharingRoutingSnapshot = serde_json::from_value(broken).unwrap();
+    assert!(broken.recovery_interfaces().is_err());
     network.rules.lock().unwrap().clear();
     assert!(!sharing::current(&network, &wanted).await.unwrap());
     network.interfaces[0].index = 42;
@@ -2131,6 +2139,7 @@ async fn sharing_conflicts_and_missing_gateway_fail_before_mutation() {
         }
         let before = network.routes.lock().unwrap().clone();
         let error = sharing::desired(&network, &desired()).await.unwrap_err();
+        assert_eq!(error.is::<sharing::SharingUnavailable>(), !conflicting_rule);
         assert!(error.to_string().contains(if conflicting_rule {
             "foreign rule"
         } else {

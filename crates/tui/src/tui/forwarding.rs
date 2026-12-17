@@ -27,10 +27,12 @@ enum Field {
     Advanced,
     Source,
     Save,
+    Review,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct ForwardingEditor {
+    return_screen: Screen,
     rules: Vec<ForwardingConfig>,
     editing: Option<usize>,
     interfaces: Vec<String>,
@@ -46,12 +48,16 @@ pub(crate) struct ForwardingEditor {
 }
 
 impl ForwardingEditor {
+    pub(super) fn editing_source(&self) -> bool {
+        self.field == Field::Source
+    }
+
     fn fields(&self) -> Vec<Field> {
         let mut fields = vec![Field::From, Field::To, Field::Masquerade, Field::Advanced];
         if self.advanced {
             fields.push(Field::Source);
         }
-        fields.push(Field::Save);
+        fields.extend([Field::Save, Field::Review]);
         fields
     }
 
@@ -169,6 +175,58 @@ async fn open(app: &mut TuiApp, client: &ApiClient, edit: bool, egress: Option<S
     } else {
         None
     };
+    start_editor(app, rules, editing, egress, None);
+}
+
+pub(super) async fn open_from_dhcp(app: &mut TuiApp, client: &ApiClient) {
+    let Some(name) = super::interfaces::selected_interface_name(app) else {
+        app.push_message(LogLevel::Warn, "Select a LAN port first.");
+        return;
+    };
+    let Some(rules) = load_rules(app, client).await else {
+        return;
+    };
+    if let Some(index) = rules.iter().position(|rule| rule.from == name) {
+        super::router::select_pane(app, RouterPane::Sharing);
+        app.router.selected_connection = index;
+        app.screen = Screen::Router;
+        app.push_message(
+            LogLevel::Info,
+            format!("Found a sharing rule for {name}. Press Enter to edit it."),
+        );
+        return;
+    }
+    if app.router.recovery_blocks_mutations() || app.router_ui.router_pending.is_some() {
+        app.push_message(
+            LogLevel::Warn,
+            "Resolve pending router changes in Route before adding sharing.",
+        );
+        return;
+    }
+    let managed_output = app
+        .router
+        .saved_interfaces
+        .iter()
+        .find(|port| port.name == name)
+        .and_then(|port| port.configured.as_ref())
+        .is_some_and(|config| config.managed && config.role == InterfaceRole::Output);
+    if !managed_output {
+        app.push_message(
+            LogLevel::Warn,
+            "Sharing needs a managed Output. Press i to edit this port.",
+        );
+        return;
+    }
+    start_editor(app, rules, None, None, Some(name));
+}
+
+fn start_editor(
+    app: &mut TuiApp,
+    rules: Vec<ForwardingConfig>,
+    editing: Option<usize>,
+    egress: Option<String>,
+    lan: Option<String>,
+) {
     let mut interfaces = super::router::sharing_interface_names(app);
     if let Some(egress) = &egress {
         interfaces.push(egress.clone());
@@ -183,8 +241,23 @@ async fn open(app: &mut TuiApp, client: &ApiClient, edit: bool, egress: Option<S
         return;
     }
     let rule = editing.map(|index| &rules[index]);
-    let (default_from, default_to) =
-        preferred_new_connection_endpoints(app, &interfaces, egress.as_deref());
+    let (default_from, default_to) = if let Some(name) = lan.as_ref() {
+        let Some(from) = interfaces.iter().position(|candidate| candidate == name) else {
+            return;
+        };
+        let Some(to) =
+            default_egress(app, &interfaces).filter(|to| *to != from && interfaces[*to] != "lo")
+        else {
+            app.push_message(
+                LogLevel::Warn,
+                "No separate default uplink. Choose an exit in Route → Internet sharing.",
+            );
+            return;
+        };
+        (from, to)
+    } else {
+        preferred_new_connection_endpoints(app, &interfaces, egress.as_deref())
+    };
     let to = rule
         .and_then(|rule| interfaces.iter().position(|name| name == &rule.to))
         .unwrap_or(default_to);
@@ -195,6 +268,11 @@ async fn open(app: &mut TuiApp, client: &ApiClient, edit: bool, egress: Option<S
         .and_then(|rule| rule.source_subnet)
         .map_or(String::new(), |subnet| subnet.to_string());
     let editor = ForwardingEditor {
+        return_screen: if lan.is_some() {
+            Screen::DhcpInterfaceList
+        } else {
+            Screen::Router
+        },
         interfaces,
         editing,
         from,
@@ -212,27 +290,21 @@ async fn open(app: &mut TuiApp, client: &ApiClient, edit: bool, egress: Option<S
     app.screen = Screen::Forwarding;
 }
 
-fn preferred_new_connection_endpoints(
-    app: &TuiApp,
-    interfaces: &[String],
-    explicit_egress: Option<&str>,
-) -> (usize, usize) {
-    let fallback_to = usize::from(interfaces.len() > 1);
-    let to = explicit_egress
-        .and_then(|egress| interfaces.iter().position(|name| name == egress))
-        .or_else(|| {
-            app.dashboard.routes.as_ref().and_then(|routes| {
-                routes
-                    .iter()
-                    .filter(|route| route.destination.prefix_len() == 0)
-                    .filter_map(|route| {
-                        let name = route.output_interface.as_ref()?;
-                        let index = interfaces.iter().position(|candidate| candidate == name)?;
-                        Some((route.table != 254, route.metric.unwrap_or(0), index))
-                    })
-                    .min()
-                    .map(|(_, _, index)| index)
-            })
+fn default_egress(app: &TuiApp, interfaces: &[String]) -> Option<usize> {
+    app.dashboard
+        .routes
+        .as_ref()
+        .and_then(|routes| {
+            routes
+                .iter()
+                .filter(|route| route.destination.prefix_len() == 0)
+                .filter_map(|route| {
+                    let name = route.output_interface.as_ref()?;
+                    let index = interfaces.iter().position(|candidate| candidate == name)?;
+                    Some((route.table != 254, route.metric.unwrap_or(0), index))
+                })
+                .min()
+                .map(|(_, _, index)| index)
         })
         .or_else(|| {
             app.dashboard.interfaces.iter().find_map(|status| {
@@ -243,6 +315,17 @@ fn preferred_new_connection_endpoints(
                 })?
             })
         })
+}
+
+fn preferred_new_connection_endpoints(
+    app: &TuiApp,
+    interfaces: &[String],
+    explicit_egress: Option<&str>,
+) -> (usize, usize) {
+    let fallback_to = usize::from(interfaces.len() > 1);
+    let to = explicit_egress
+        .and_then(|egress| interfaces.iter().position(|name| name == egress))
+        .or_else(|| default_egress(app, interfaces))
         .unwrap_or(fallback_to);
 
     let from = interfaces
@@ -298,7 +381,7 @@ fn sharing_notices(app: &TuiApp) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     if app.router.staged {
         lines.push(Line::styled(
-            "Draft — not applied. Review / Apply to continue",
+            "Draft — not applied. Press v to review all router changes.",
             Style::default().fg(theme::WARN),
         ));
     }
@@ -346,7 +429,7 @@ fn sharing_notices(app: &TuiApp) -> Vec<Line<'static>> {
         ));
     }
     lines.push(Line::styled(
-        "d: Diagnose (includes router ICMP probe); table shows device presence, not Internet access",
+        "d: Diagnose (router ICMP probe). Device presence does not verify Internet.",
         Style::default().fg(theme::MUTED),
     ));
     lines
@@ -452,9 +535,7 @@ pub(crate) fn render_list(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut 
             .height(row_height)
             .style(
                 if index == app.router.selected_connection && !app.router.sharing_actions_focused {
-                    Style::default()
-                        .fg(theme::SELECTED_FG)
-                        .bg(theme::SELECTED_BG)
+                    super::layout::selected_row()
                 } else {
                     Style::default()
                 },
@@ -489,7 +570,7 @@ pub(crate) fn render_list(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut 
     if rules_slice.is_empty() {
         frame.render_widget(
             Paragraph::new(if rules.is_some() {
-                "No connections. Choose Add."
+                "No connections. Press Enter to share Internet between two interfaces."
             } else {
                 "Unavailable data — refresh before editing"
             }),
@@ -499,33 +580,22 @@ pub(crate) fn render_list(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut 
     let block = panel("Sharing actions");
     let inner = block.inner(chunks[2]);
     frame.render_widget(block, chunks[2]);
-    let mut x = inner.x;
-    let mut y = inner.y;
-    for (index, label) in ACTIONS.into_iter().enumerate() {
-        if x + label.len() as u16 > inner.right() {
-            x = inner.x;
-            y += 1;
-        }
-        let rect = Rect::new(x, y, label.len() as u16, 1);
-        frame.render_widget(
-            Paragraph::new(label).style(
-                if app.router.sharing_actions_focused && app.router.sharing_action == index {
-                    Style::default()
-                        .fg(theme::SELECTED_FG)
-                        .bg(theme::SELECTED_BG)
-                } else {
-                    Style::default().fg(theme::ACCENT)
-                },
-            ),
-            rect,
-        );
-        app.ui.buttons.push((rect, index));
-        x += rect.width + 1;
-    }
+    let selected = app
+        .router
+        .sharing_actions_focused
+        .then_some(app.router.sharing_action);
+    super::layout::ActionBar::new(inner.width, ACTIONS).render(
+        frame,
+        inner,
+        &mut app.ui,
+        selected,
+        &[2],
+    );
 }
 
 pub(crate) async fn handle_list_key(app: &mut TuiApp, key: KeyCode, client: &ApiClient) {
-    let len = displayed_rules(&app.router).map_or(0, |rules| rules.len());
+    let rules = displayed_rules(&app.router);
+    let len = rules.as_ref().map_or(0, Vec::len);
     match key {
         KeyCode::Esc => {
             if app.router.sharing_actions_focused {
@@ -537,6 +607,7 @@ pub(crate) async fn handle_list_key(app: &mut TuiApp, key: KeyCode, client: &Api
         KeyCode::Tab | KeyCode::BackTab => {
             app.router.sharing_actions_focused = !app.router.sharing_actions_focused
         }
+        KeyCode::Char('v') => super::router::open_router_plan(app, client).await,
         KeyCode::Char('a') => open(app, client, false, None).await,
         KeyCode::Char('d') => diagnose(app, client).await,
         KeyCode::Char('i') => open_saved_device(app, client).await,
@@ -557,8 +628,8 @@ pub(crate) async fn handle_list_key(app: &mut TuiApp, key: KeyCode, client: &Api
         }
         KeyCode::Enter | KeyCode::Char(' ') => {
             if !app.router.sharing_actions_focused {
-                if len > 0 {
-                    open(app, client, true, None).await;
+                if rules.is_some() {
+                    open(app, client, len > 0, None).await;
                 }
                 return;
             }
@@ -670,10 +741,42 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
     } else {
         "Add sharing connection"
     });
-    let inner = block.inner(area);
-    let mut lines = vec![];
+    let review_label = if editor.field == Field::Source {
+        "Review all changes"
+    } else {
+        "Review all changes (v)"
+    };
+    let bar =
+        super::layout::ActionBar::new(block.inner(area).width, ["Save to draft", review_label]);
+    let [inner, controls] = bar.split(block.inner(area));
+    frame.render_widget(block, area);
+
+    let mut lines = wrap_lines(
+        vec![
+            Line::styled(
+                format!(
+                    "{} → {}   NAT {}   Source: {}",
+                    editor.interfaces[editor.from],
+                    editor.interfaces[editor.to],
+                    if editor.masquerade { "on" } else { "off" },
+                    if editor.source.trim().is_empty() {
+                        "any"
+                    } else {
+                        editor.source.trim()
+                    }
+                ),
+                Style::default().fg(theme::ACCENT),
+            ),
+            Line::styled(
+                "Review includes this connection and other draft edits. No changes applied.",
+                Style::default().fg(theme::MUTED),
+            ),
+            Line::from(""),
+        ],
+        inner.width,
+    );
     let mut focus_row = 0;
-    let mut save_row = 0;
+
     for field in editor.fields() {
         let selected = editor.field == field;
         let style = if editor.error_field == Some(field) {
@@ -714,13 +817,10 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
                     &editor.source
                 }
             ),
-            Field::Save => "[Save connection]".into(),
+            Field::Save | Field::Review => continue,
         };
         if selected {
             focus_row = lines.len();
-        }
-        if field == Field::Save {
-            save_row = lines.len();
         }
         let mut row = Vec::new();
         if field == Field::Source && selected {
@@ -762,74 +862,79 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
             ));
         }
     }
-    let offset =
-        if editor.error.is_some() && editor.error_field.is_none() && editor.field == Field::Save {
-            lines.len().saturating_sub(inner.height as usize)
-        } else if editor.error_field == Some(editor.field) {
-            focus_row
-        } else {
-            focus_row.saturating_sub(inner.height.saturating_sub(3) as usize)
-        };
-    if save_row >= offset && save_row < offset + inner.height as usize {
-        app.ui.buttons.push((
-            Rect::new(
-                inner.x,
-                inner.y + (save_row - offset) as u16,
-                19.min(inner.width),
-                1,
-            ),
-            0,
-        ));
-    }
-    frame.render_widget(
-        Paragraph::new(lines)
-            .scroll((offset as u16, 0))
-            .block(block),
-        area,
+    let offset = if editor.error.is_some() && editor.error_field.is_none() {
+        lines.len().saturating_sub(inner.height as usize)
+    } else if editor.error_field == Some(editor.field) {
+        focus_row
+    } else {
+        focus_row.saturating_sub(inner.height.saturating_sub(3) as usize)
+    };
+    frame.render_widget(Paragraph::new(lines).scroll((offset as u16, 0)), inner);
+    bar.render(
+        frame,
+        controls,
+        &mut app.ui,
+        match editor.field {
+            Field::Save => Some(0),
+            Field::Review => Some(1),
+            _ => None,
+        },
+        &[],
     );
 }
 
-pub(crate) fn focus_action(app: &mut TuiApp, _slot: usize) {
+pub(crate) fn focus_action(app: &mut TuiApp, slot: usize) {
     if let Some(editor) = &mut app.router_ui.forwarding {
-        editor.field = Field::Save;
+        editor.field = if slot == 1 {
+            Field::Review
+        } else {
+            Field::Save
+        };
     }
 }
 
-pub(crate) async fn handle_key(app: &mut TuiApp, key: KeyCode, _client: &ApiClient) {
+pub(crate) async fn handle_key(app: &mut TuiApp, key: KeyCode, client: &ApiClient) {
     let Some(editor) = &mut app.router_ui.forwarding else {
         app.screen = Screen::Router;
         return;
     };
+    let review = (key == KeyCode::Char('v') && editor.field != Field::Source)
+        || (key == KeyCode::Enter && editor.field == Field::Review);
     match key {
         KeyCode::Esc => {
+            app.screen = editor.return_screen;
             app.router_ui.forwarding = None;
-            app.screen = Screen::Router;
         }
         KeyCode::Up | KeyCode::BackTab | KeyCode::Down | KeyCode::Tab => {
             let fields = editor.fields();
             let forward = !matches!(key, KeyCode::Up | KeyCode::BackTab);
             editor.field = super::input::move_clamped(&fields, editor.field, forward);
         }
-        KeyCode::Enter if editor.field == Field::Save => match editor.save() {
-            Ok(rules) => {
-                let selected = editor.editing.unwrap_or(rules.len() - 1);
-                stage(app, rules);
-                app.router.selected_connection = selected;
-                app.router_ui.forwarding = None;
-                app.screen = Screen::Router;
-                super::router::select_pane(app, RouterPane::Sharing);
-            }
-            Err(error) => {
-                editor.error_field = error.field;
-                if let Some(field) = error.field {
-                    editor.field = field;
-                    if field == Field::Source {
-                        editor.advanced = true;
+        _ if review || (key == KeyCode::Enter && editor.field == Field::Save) => {
+            match editor.save() {
+                Ok(rules) => {
+                    let selected = editor.editing.unwrap_or(rules.len() - 1);
+                    stage(app, rules);
+                    app.router.selected_connection = selected;
+                    app.router_ui.forwarding = None;
+                    app.screen = Screen::Router;
+                    super::router::select_pane(app, RouterPane::Sharing);
+                    if review {
+                        super::router::open_router_plan(app, client).await;
                     }
                 }
-                editor.error = Some(error.message);
+                Err(error) => {
+                    editor.error_field = error.field;
+                    if let Some(field) = error.field {
+                        editor.field = field;
+                        if field == Field::Source {
+                            editor.advanced = true;
+                        }
+                    }
+                    editor.error = Some(error.message);
+                }
             }
-        },
+        }
         KeyCode::Enter if editor.field == Field::Source => editor.field = Field::Save,
         key if editor.field == Field::Source => {
             let handled = super::input::TextEditor::new(&mut editor.source, &mut editor.cursor)
@@ -857,6 +962,58 @@ pub(crate) async fn handle_key(app: &mut TuiApp, key: KeyCode, _client: &ApiClie
         }
         _ => {}
     }
+}
+
+pub(super) async fn quick_sharing(
+    app: &mut TuiApp,
+    client: &ApiClient,
+    radio: String,
+    input: String,
+) {
+    if app.router.staged || super::wifi::quick::uplink(app, Some(&input)).is_none() {
+        app.push_message(
+            LogLevel::Warn,
+            "Wi-Fi saved. Verify the uplink and existing draft in Route → Internet sharing.",
+        );
+        return;
+    }
+    app.screen = Screen::Router;
+    super::router::select_pane(app, RouterPane::Sharing);
+    app.router.coordinator_status = None;
+    let Some(mut rules) = load_rules(app, client).await else {
+        return;
+    };
+    if app.router.coordinator_status != Some(traffic_masq_protocol::CoordinatorStatus::Idle)
+        || app.router.recovery_blocks_mutations()
+        || app.router.error.is_some()
+        || app.router_ui.router_pending.is_some()
+        || rules.iter().any(|rule| rule.from == radio)
+    {
+        app.push_message(
+            LogLevel::Warn,
+            "Wi-Fi saved. Check router status and existing sharing rules before continuing.",
+        );
+        return;
+    }
+    rules.push(ForwardingConfig {
+        from: radio,
+        to: input,
+        masquerade: true,
+        source_subnet: None,
+    });
+    if let Err(reason) = validate_forwarding(&rules) {
+        app.push_message(
+            LogLevel::Warn,
+            format!("Wi-Fi saved. Check sharing: {reason}"),
+        );
+        return;
+    }
+    stage(app, rules);
+    app.push_message(
+        LogLevel::Info,
+        "2/2 · Wi-Fi saved. Review Internet sharing, apply, test a client, then Commit.",
+    );
+    super::router::open_router_plan(app, client).await;
 }
 
 #[cfg(test)]

@@ -201,7 +201,7 @@ fn render_text(app: &mut TuiApp, width: u16, height: u16) -> String {
 #[test]
 fn dashboard_graphs_follow_each_interface_and_hide_in_small_windows() {
     use ratatui::{backend::TestBackend, Terminal};
-    for (width, height, row_height) in [(100, 30, 3), (80, 12, 1), (50, 30, 3)] {
+    for (width, height, row_height) in [(100, 30, 3), (80, 12, 2), (80, 4, 1), (50, 30, 3)] {
         let mut app = TuiApp::default();
         app.dashboard.interfaces = vec![status(1), status(2)];
         for index in [1, 2] {
@@ -224,6 +224,15 @@ fn dashboard_graphs_follow_each_interface_and_hide_in_small_windows() {
                 // The original layout auto-scales each graph independently.
                 assert_eq!(buffer[(area.x, y + 1)].symbol(), "█");
                 assert_eq!(buffer[(area.x, y + 2)].symbol(), "█");
+            }
+        } else if row_height == 2 {
+            assert_eq!(area.height, 4);
+            for row in 0..2 {
+                let y = area.y + row * 2 + 1;
+                let details: String = (area.x..area.right())
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect();
+                assert!(details.contains("↓") && details.contains("↑"));
             }
         } else {
             assert_eq!(area.height, 2);
@@ -443,4 +452,119 @@ async fn partial_api_failure_does_not_clear_other_status_or_fetch_dhcp() {
     assert!(data.pending_known);
     assert!(data.routes.is_none());
     assert!(data.error.unwrap().contains("Routes unavailable"));
+}
+
+#[tokio::test]
+async fn dashboard_reuses_saved_sharing_only_at_the_same_revision() {
+    use crate::tui::api::model::Response;
+    let config = traffic_masq_protocol::RouterConfigView {
+        forwarding: Some(vec![traffic_masq_protocol::ForwardingConfigView {
+            from: "eth1".into(),
+            to: "eth2".into(),
+            masquerade: true,
+            source_subnet: None,
+        }]),
+        ..Default::default()
+    };
+    let mock = super::super::test_api::mock(vec![
+        Response::RouterConfig { config },
+        Response::Error {
+            message: "unavailable".into(),
+        },
+    ])
+    .await;
+    let mut app = TuiApp::default();
+    app.dashboard.intent_revision = Some(1);
+    app.dashboard.pending_known = true;
+    app.dashboard.interfaces = vec![status(1), status(2)];
+    app.dashboard.routes = Some(vec![]);
+    refresh_sharing(&mut app, &mock.client).await;
+    refresh_sharing(&mut app, &mock.client).await;
+    let text = render_text(&mut app, 80, 24);
+    assert!(text.contains("eth1 → eth2"));
+    assert!(text.contains("No default route"));
+    assert_eq!(mock.calls.lock().unwrap().len(), 1);
+    app.dashboard.intent_revision = Some(2);
+    refresh_sharing(&mut app, &mock.client).await;
+    let text = render_text(&mut app, 80, 24);
+    assert!(!text.contains("eth1 → eth2"));
+    assert!(text.contains("Configuration unavailable"));
+}
+
+#[tokio::test]
+async fn shortcuts_keep_the_observed_port_when_inventory_contains_missing_entries() {
+    let mut app = TuiApp::default();
+    let client = ApiClient::new("/must-not-connect");
+    app.dashboard.interfaces = vec![status(1)];
+    app.dashboard.inventory=Some(["missing","eth1"].into_iter().map(|name|
+        serde_json::from_value(serde_json::json!({"name":name,"observed":null,"configured":null,"config_source":"override","presence":"missing","observation_stale":false,"suppressed":false,"readiness":"waiting_device","blockers":[],"references":[]})).unwrap()).collect());
+    for key in [KeyCode::Char('d'), KeyCode::Enter, KeyCode::Char('i')] {
+        app.screen = Screen::Dashboard;
+        app.interface_ui.selected_inventory_interface = 0;
+        handle_dashboard_key(&mut app, key, &client, false).await;
+        assert_eq!(app.interface_ui.selected_inventory_interface, 1);
+        assert_eq!(
+            app.screen,
+            if key == KeyCode::Char('d') {
+                Screen::DhcpInterfaceList
+            } else {
+                Screen::InterfaceList
+            }
+        );
+    }
+    app.screen = Screen::Dashboard;
+    for key in ['s', 'd', 'g'] {
+        handle_dashboard_key(&mut app, KeyCode::Char(key), &client, true).await;
+    }
+    assert_eq!(app.screen, Screen::Dashboard);
+    assert!(!app.guide.open);
+}
+
+#[test]
+fn overview_uses_main_table_metric_and_prioritizes_pending_over_link_warnings() {
+    let mut app = TuiApp::default();
+    let route = |table, metric, index| RouteStatus {
+        destination: "0.0.0.0/0".parse().unwrap(),
+        gateway: None,
+        output_interface: Some(format!("eth{index}")),
+        output_interface_index: Some(index),
+        table,
+        metric,
+        protocol: 16,
+        scope: 0,
+        owner: traffic_masq_protocol::RouteOwnerView::Dhcp,
+    };
+    app.dashboard.routes = Some(vec![
+        route(120, None, 1),
+        route(254, Some(500), 2),
+        route(254, None, 3),
+    ]);
+    app.dashboard.interfaces = vec![status(1), status(2), status(3)];
+    app.dashboard.interfaces[2].interface.is_up = false;
+    app.dashboard.pending_known = true;
+    let text = render_text(&mut app, 80, 24);
+    assert!(text.contains("eth3 is down"));
+    assert_eq!(app.ui.list_row_height, 2);
+    app.dashboard.pending_known = false;
+    assert!(render_text(&mut app, 80, 24).contains("Check pending status"));
+}
+
+#[tokio::test]
+async fn dashboard_reports_router_rollback_failure_without_exposing_the_token() {
+    use crate::tui::api::model::Response;
+    let mock = super::super::test_api::mock(vec![Response::RouterPendingTransaction {
+        token: Some("private-token".into()),
+        status: traffic_masq_protocol::CoordinatorStatus::RollbackFailed,
+        expires_at_unix: None,
+        rollback_failure: None,
+        recovery: None,
+    }])
+    .await;
+    let mut app = TuiApp::default();
+    app.dashboard.pending_known = true;
+    super::super::pending_transactions::refresh(&mut app, &mock.client).await;
+    let text = render_text(&mut app, 80, 24);
+    assert!(text.contains("Router rollback failed"));
+    assert!(text.contains("Retry or force cancel"));
+    assert!(!text.contains("private-token"));
 }

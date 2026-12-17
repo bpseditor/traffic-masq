@@ -39,7 +39,8 @@ pub(crate) use controller::{
 };
 pub(crate) use editor::{focus_route_editor_action, handle_route_editor_key, render_route_editor};
 pub(crate) use pending::{
-    handle_router_pending_key, open_pending, refresh_router_pending_screen, render_router_pending,
+    finish_router_pending, handle_router_pending_key, open_pending, refresh_router_pending_screen,
+    render_router_pending,
 };
 pub(crate) use plan::{handle_router_plan_key, open_router_plan, render_router_plan};
 pub(crate) use view::render_router;

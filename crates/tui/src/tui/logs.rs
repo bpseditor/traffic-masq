@@ -154,32 +154,16 @@ fn render_log_actions(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiA
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let mut lines = Vec::with_capacity(LOG_ACTIONS.len());
-    for (slot, (focus, label)) in LOG_ACTIONS.iter().zip(LOG_ACTION_LABELS.iter()).enumerate() {
-        let selected = app.log_view.logs_focus == *focus;
-        let style = if selected {
-            Style::default()
-                .fg(theme::SELECTED_FG)
-                .bg(theme::SELECTED_BG)
-                .add_modifier(ratatui::style::Modifier::BOLD)
-        } else {
-            Style::default().fg(theme::ACCENT)
-        };
-        let marker = if selected { "▶ " } else { "  " };
-        let text = format!("{marker}{label}");
-        app.ui.buttons.push((
-            Rect {
-                x: inner.x,
-                y: inner.y + lines.len() as u16,
-                width: text.len() as u16,
-                height: 1,
-            },
-            slot,
-        ));
-        lines.push(Line::styled(text, style));
-    }
-
-    frame.render_widget(Paragraph::new(lines), inner);
+    let selected = LOG_ACTIONS
+        .iter()
+        .position(|f| app.log_view.logs_focus == *f);
+    super::layout::ActionBar::new(inner.width, LOG_ACTION_LABELS).render(
+        frame,
+        inner,
+        &mut app.ui,
+        selected,
+        &[1],
+    );
 }
 
 fn format_time_hms(unix_time: u64) -> String {

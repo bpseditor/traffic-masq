@@ -56,6 +56,9 @@ use std::net::Ipv4Addr;
 use ipnet::Ipv4Net;
 use serde::{Deserialize, Serialize};
 
+/// Minimum number of Unicode scalar values in a new device password.
+pub const MINIMUM_PASSWORD_CHARACTERS: usize = 12;
+
 /// Optional native rs-wgobfs transport for an imported WireGuard profile.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -1395,6 +1398,9 @@ pub enum Request<Interface, Proposal> {
     RollbackNetworkChange {
         token: String,
     },
+    ForceCancelNetworkChange {
+        token: String,
+    },
     PendingNetworkChanges,
     RouterStatus,
     SharingDiagnostics {
@@ -1418,6 +1424,9 @@ pub enum Request<Interface, Proposal> {
         token: String,
     },
     RouterRollback {
+        token: String,
+    },
+    ForceCancelRouter {
         token: String,
     },
     RouterPendingTransaction,
@@ -1736,6 +1745,9 @@ pub enum Response {
         revision: u64,
     },
     RouterRolledBack,
+    RouterCancelled {
+        sharing_deferred: bool,
+    },
     RouterPendingTransaction {
         /// Advisory wall-clock deadline, absent during recovery or for older daemons.
         #[serde(default, skip_serializing_if = "Option::is_none")]

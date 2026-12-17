@@ -19,6 +19,21 @@ request and allow time for candidate convergence and compensation (currently
 139 seconds); TLS handshakes have a 10-second
 deadline. A lost response does not cancel an admitted control operation.
 
+## Cancelling failed recovery
+
+Administrator commands on `POST /api/v1/control` include
+`force_cancel_router` and `force_cancel_network_change`. Each takes the
+current failed transaction's `token` and uses the same admission and execution
+policy as its rollback command. These operations cannot themselves be
+interrupted via `cancel_operation`. Older daemons reject the new commands.
+Clients must refresh pending state on errors or lost responses.
+
+Successful router cancellation returns `router_cancelled` with a boolean
+`sharing_deferred`. A true value means the captured state was restored and
+recomputation of sharing routes awaits a link or route. Successful interface
+cancellation returns `network_change_rolled_back`. An error is never evidence
+of successful cancellation. See the [recovery runbook](recovery.md#force-cancellation-after-rollback-failure).
+
 ## Typed control endpoint
 
 The terminal client sends commands to `POST /api/v1/control`. Its JSON body is

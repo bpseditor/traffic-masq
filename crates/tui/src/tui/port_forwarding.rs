@@ -327,9 +327,7 @@ pub(crate) fn render_list(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut 
     for (i, row) in wrapped.into_iter().enumerate().skip(scroll).take(visible) {
         let style = if i == app.router.selected_port_forward && !app.router.sharing_actions_focused
         {
-            Style::default()
-                .fg(theme::SELECTED_FG)
-                .bg(theme::SELECTED_BG)
+            super::layout::selected_row()
         } else {
             Style::default()
         };
@@ -351,24 +349,17 @@ pub(crate) fn render_list(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut 
     let block = panel("Port forwarding actions");
     let inner = block.inner(chunks[2]);
     frame.render_widget(block, chunks[2]);
-    let mut x = inner.x;
-    for (index, label) in ACTIONS.iter().enumerate() {
-        let rect = Rect::new(x, inner.y, label.len() as u16, 1);
-        frame.render_widget(
-            Paragraph::new(*label).style(
-                if app.router.sharing_actions_focused && app.router.sharing_action == index {
-                    Style::default()
-                        .fg(theme::SELECTED_FG)
-                        .bg(theme::SELECTED_BG)
-                } else {
-                    Style::default().fg(theme::ACCENT)
-                },
-            ),
-            rect,
-        );
-        app.ui.buttons.push((rect, index));
-        x += rect.width + 1;
-    }
+    let selected = app
+        .router
+        .sharing_actions_focused
+        .then_some(app.router.sharing_action);
+    super::layout::ActionBar::new(inner.width, ACTIONS).render(
+        frame,
+        inner,
+        &mut app.ui,
+        selected,
+        &[2],
+    );
 }
 pub(crate) async fn handle_list_key(app: &mut TuiApp, key: KeyCode, client: &ApiClient) {
     match key {
@@ -433,7 +424,16 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
     } else {
         "Add port forward"
     });
-    let inner = block.inner(area);
+    let bar = super::layout::ActionBar::new(block.inner(area).width, ["Save port forward"]);
+    let body = block.inner(area);
+    // Keep an invalid input and its inline error together even in a two-line viewport.
+    let [inner, controls] = if body.height <= 2 && e.error_field == Some(e.field) {
+        [body, Rect::default()]
+    } else {
+        bar.split(body)
+    };
+    frame.render_widget(block, area);
+
     let mut lines = Vec::new();
     let mut focus_row = 0;
     for (i, label) in LABELS.iter().enumerate() {
@@ -486,18 +486,6 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
             }
         }
     }
-    let save_row = lines.len();
-    if e.field == 8 {
-        focus_row = save_row;
-    }
-    lines.push(Line::styled(
-        if e.field == 8 {
-            "▶ [Save port forward]"
-        } else {
-            "  [Save port forward]"
-        },
-        Style::default().fg(theme::ACCENT),
-    ));
     lines.extend(wrap_lines(
         vec![Line::from(
             "Enter: next / activate | Tab: next | Esc: cancel",
@@ -523,22 +511,13 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
         // Leave room below the focused input for its validation message.
         focus_row.saturating_sub(inner.height.saturating_sub(3) as usize)
     };
-    if save_row >= offset && save_row < offset + inner.height as usize {
-        app.ui.buttons.push((
-            Rect::new(
-                inner.x,
-                inner.y + (save_row - offset) as u16,
-                22.min(inner.width),
-                1,
-            ),
-            0,
-        ));
-    }
-    frame.render_widget(
-        Paragraph::new(lines)
-            .scroll((offset as u16, 0))
-            .block(block),
-        area,
+    frame.render_widget(Paragraph::new(lines).scroll((offset as u16, 0)), inner);
+    bar.render(
+        frame,
+        controls,
+        &mut app.ui,
+        (e.field == 8).then_some(0),
+        &[],
     );
 }
 pub(crate) fn focus_action(app: &mut TuiApp, _: usize) {

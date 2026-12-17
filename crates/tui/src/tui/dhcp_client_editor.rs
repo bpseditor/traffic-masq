@@ -167,6 +167,13 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
         ),
         Line::from(""),
     ];
+    let bar = super::layout::ActionBar::mapped(
+        inner.width,
+        [(5, "Apply DHCP client settings now"), (6, "Cancel")],
+    );
+    let [inner, controls] = bar.split(inner);
+    let selected = FIELDS.iter().position(|field| editor.field == *field);
+    bar.render(frame, controls, &mut app.ui, selected, &[]);
     for (index, field) in FIELDS.iter().enumerate() {
         let selected = editor.field == *field;
         let style = Style::default().fg(if selected { theme::ACCENT } else { theme::TEXT });
@@ -182,8 +189,7 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
                 "Send Release on shutdown: {}",
                 editor.config.send_release_on_shutdown
             ),
-            Field::Apply => "Apply DHCP client settings now".into(),
-            Field::Cancel => "Cancel".into(),
+            Field::Apply | Field::Cancel => continue,
         };
         let mut spans = vec![Span::styled(
             format!("{} {label}", if selected { "▶" } else { " " }),

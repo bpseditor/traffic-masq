@@ -1148,6 +1148,39 @@ async fn rollback_publishes_restore_intent_even_when_secret_restore_fails() {
         .await
         .expect_err("failed rollback must remain rollback-only");
     assert!(commit_error.to_string().contains("rollback-only"));
+    assert!(manager.force_cancel(&pending.token).await.is_err());
+    assert!(manager.journal_path("test0").is_file());
+    assert!(manager
+        .recovery()
+        .check_scope(directory.path(), Some("test0"))
+        .is_err());
+    assert!(manager
+        .recovery()
+        .check_scope(directory.path(), Some("other"))
+        .is_ok());
+    let after_restart = crate::core::recovery::RecoveryState::default();
+    assert!(after_restart
+        .final_pass_stopped(&manager.journal_path("test0"))
+        .await
+        .unwrap());
+    assert!(after_restart.stopped(&manager.journal_path("test0")));
+    std::fs::remove_file(&psk_dir).unwrap();
+    let restart = crate::core::recovery::RecoveryState::default();
+    let interfaces = InterfaceManager::new(fake_network(), AddressOwnershipJournal::in_memory());
+    recover_interface_transactions(
+        &restart,
+        directory.path(),
+        &interfaces,
+        &crate::state::overrides::RuntimeOverrides::default(),
+        &wifi_runtime_dirs(),
+    )
+    .await
+    .unwrap();
+    assert!(restart.stopped(&manager.journal_path("test0")));
+    assert!(manager.journal_path("test0").is_file());
+    manager.force_cancel(&pending.token).await.unwrap();
+    assert!(!manager.journal_path("test0").exists());
+    assert!(manager.pending().await.is_empty());
 }
 
 /// A change the planner refuses never becomes a proposal: the converger

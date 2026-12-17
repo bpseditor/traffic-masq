@@ -534,3 +534,103 @@ async fn lease_end_scroll_fills_the_page_and_filtering_clamps_it() {
     assert!(text.contains("Showing 1/30"));
     assert!(text.contains("10.0.0.30"));
 }
+
+#[test]
+fn editor_keeps_fields_aligned_and_separates_disable_at_minimum_size() {
+    for width in [80, 120] {
+        for offline in [false, true] {
+            let mut app = TuiApp::default();
+            app.dhcp_ui.dhcp_editor = Some(DhcpEditor {
+                interface: "usb0".into(),
+                offline_intent: offline.then(|| {
+                    (
+                        1,
+                        serde_json::from_value(serde_json::json!({"role":"output","managed":true}))
+                            .unwrap(),
+                    )
+                }),
+                field: DhcpField::Save,
+                pool_start: "192.168.50.10".into(),
+                pool_end: "192.168.50.99".into(),
+                router: "192.168.50.1".into(),
+                dns_servers: "1.1.1.1".into(),
+                lease_seconds: "86400".into(),
+                cursor: 0,
+            });
+            let mut term =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 17)).unwrap();
+            term.draw(|frame| render_dhcp_editor(frame, frame.area(), &mut app))
+                .unwrap();
+            let buf = term.backend().buffer();
+            let lines: Vec<String> = (0..17)
+                .map(|y| (0..width).map(|x| buf[(x, y)].symbol()).collect())
+                .collect();
+            let column = |value: &str| lines.iter().find_map(|line| line.find(value)).unwrap();
+            for value in ["192.168.50.99", "1.1.1.1", "86400"] {
+                assert_eq!(column("192.168.50.10"), column(value));
+            }
+            assert_eq!(app.ui.buttons.len(), 3);
+            let mut previous = 0;
+            for (index, (rect, slot)) in app.ui.buttons.iter().enumerate() {
+                assert_eq!(index, *slot);
+                assert!(rect.x > previous && rect.right() < width);
+                assert_eq!(buf[(rect.x, rect.y)].symbol(), "[");
+                assert_eq!(buf[(rect.right() - 1, rect.y)].symbol(), "]");
+                previous = rect.right();
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn server_exit_checks_values_and_preserves_invalid_edits_until_discard() {
+    let client = ApiClient::new("/must-not-connect.sock");
+    let mut app = TuiApp::default();
+    app.ui.input_enabled = true;
+    for undo in [true, false] {
+        DhcpEditor {
+            interface: "lan0".into(),
+            offline_intent: None,
+            field: DhcpField::PoolStart,
+            pool_start: "192.168.1.2".into(),
+            pool_end: "192.168.1.254".into(),
+            router: "192.168.1.1".into(),
+            dns_servers: "".into(),
+            lease_seconds: "86400".into(),
+            cursor: 11,
+        }
+        .open(&mut app);
+        for key in [KeyCode::Backspace, KeyCode::Esc, KeyCode::Char('c')] {
+            crate::tui::handle_key(&mut app, key, &client, false).await;
+        }
+        assert!(exit_confirmation(&app).is_none());
+        assert_eq!(
+            app.dhcp_ui.dhcp_editor.as_ref().unwrap().pool_start,
+            "192.168.1."
+        );
+        if undo {
+            crate::tui::handle_key(&mut app, KeyCode::Char('2'), &client, false).await;
+        }
+        crate::tui::handle_key(&mut app, KeyCode::Esc, &client, false).await;
+        if !undo {
+            let mut term =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+            term.draw(|frame| crate::tui::render(frame, &mut app, false))
+                .unwrap();
+            let text: String = term
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect();
+            assert!(text.contains("Leave DHCP server editor?"));
+            assert!(text.contains("[Discard edits]"));
+            assert!(!text.contains("Apply DHCP temporarily"));
+            assert!(exit_confirmation(&app).is_some());
+            crate::tui::handle_key(&mut app, KeyCode::Esc, &client, false).await;
+        }
+        assert_eq!(app.screen, Screen::DhcpInterfaceList);
+        assert!(app.dhcp_ui.dhcp_editor.is_none());
+    }
+}

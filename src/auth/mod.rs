@@ -27,7 +27,7 @@ const DEVICE_USERNAME: &str = "device";
 const LAST_SEEN_UPDATE_INTERVAL_SECONDS: i64 = 60;
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
-pub const MINIMUM_PASSWORD_CHARACTERS: usize = 12;
+pub use traffic_masq_protocol::MINIMUM_PASSWORD_CHARACTERS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

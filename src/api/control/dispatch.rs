@@ -25,6 +25,7 @@ impl ControlService {
             // Keep their recovery scope identical to the original apply.
             let transaction_interface = match &request {
                 Request::CommitNetworkChange { token }
+                | Request::ForceCancelNetworkChange { token }
                 | Request::RollbackNetworkChange { token } => self
                     .transactions
                     .pending()
@@ -38,7 +39,8 @@ impl ControlService {
                 .as_deref()
                 .or(policy.recovery_interface);
             let retry_journal = match &request {
-                Request::RollbackNetworkChange { .. } => {
+                Request::RollbackNetworkChange { .. }
+                | Request::ForceCancelNetworkChange { .. } => {
                     transaction_interface.as_ref().map(|interface| {
                         self.config
                             .runtime
@@ -47,15 +49,20 @@ impl ControlService {
                             .join(format!("{interface}.json"))
                     })
                 }
-                Request::RouterRollback { .. } => Some(
-                    self.config
-                        .runtime
-                        .state_dir
-                        .join("router-transaction.json"),
-                ),
                 _ => None,
             };
             let admitted = match retry_journal {
+                // The coordinator validates the exact retry scope against the
+                // pinned snapshot under its state lock and our execution gate.
+                None if matches!(
+                    &request,
+                    Request::RouterRollback { .. } | Request::ForceCancelRouter { .. }
+                ) =>
+                {
+                    self.overrides
+                        .recovery()
+                        .check_commit(&self.config.runtime.state_dir)
+                }
                 Some(path) => self.overrides.recovery().check_rollback_scope(
                     &self.config.runtime.state_dir,
                     scope,
@@ -134,6 +141,7 @@ impl ControlService {
             }
         }
 
+        let final_pass = matches!(&request, Request::ForceCancelNetworkChange { .. });
         match request {
             Request::RunOperation { .. } | Request::CancelOperation { .. } => {
                 error_response("operation envelope must pass through tracked dispatch")
@@ -371,8 +379,14 @@ impl ControlService {
                     Err(error) => error_response(error),
                 }
             }
-            Request::RollbackNetworkChange { token } => {
-                match self.transactions.rollback(&token).await {
+            Request::RollbackNetworkChange { token }
+            | Request::ForceCancelNetworkChange { token } => {
+                let result = if final_pass {
+                    self.transactions.force_cancel(&token).await
+                } else {
+                    self.transactions.rollback(&token).await
+                };
+                match result {
                     Ok(change) => {
                         self.pending_wifi_client_deactivations
                             .lock()
@@ -401,6 +415,15 @@ impl ControlService {
             Request::RouterPlan { proposal } => self.router_plan(proposal.into()).await,
             Request::RouterApply { proposal } => self.router_apply(proposal.into()).await,
             Request::RouterCommit { token } => self.router_commit(token).await,
+            Request::ForceCancelRouter { token } => {
+                let Some(router) = &self.router else {
+                    return error_response("router disabled");
+                };
+                match router.force_cancel(&token).await {
+                    Ok(sharing_deferred) => Response::RouterCancelled { sharing_deferred },
+                    Err(error) => error_response(error),
+                }
+            }
             Request::RouterRollback { token } => self.router_rollback(token).await,
             Request::RouterPendingTransaction => self.router_pending_transaction().await,
             Request::ListRouteInventory {

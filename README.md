@@ -77,13 +77,18 @@ DHCP server and client are built in. WireGuard uses the kernel's netlink API;
 sudo ./target/release/traffic-masqd install
 ```
 
-The installer first shows network-manager and socket conflicts with manual
-resolution advice, and rechecks after installing dependencies. The wizard accepts
-dependency presets as one comma-separated list and shows a plan before making
-changes. Its defaults
-install into `/usr/local`, start the daemon and enable boot autostart when the
-init system is recognized. Service integration supports systemd, OpenRC, runit
-and SysVinit.
+For a fresh installation, press **Enter** to choose **Recommended**.
+Check the plan and press **Enter** again to install. Press **d** at the
+confirmation prompt for the network report and full service files, or **n**
+to cancel.
+
+Recommended installs both programs under `/usr/local`, checks routing
+dependencies, starts the daemon and enables autostart on supported systems.
+It opens the local client for password setup. The current network managers
+keep their interfaces.
+
+Choose **Custom** for other paths, package presets, access, startup or
+management DHCP. Existing configurations use the detailed installer.
 
 If you skipped startup, start it manually:
 
@@ -97,14 +102,23 @@ Check that it is running:
 sudo /usr/local/sbin/traffic-masqd status
 ```
 
-### 3. Open the terminal client
+### 3. Choose a task
+
+After you create the device password, choose a task in **Setup**. Use
+**↑/↓** to select a step and **Enter** to open its editor. On supported
+steps, **←/→** focuses a specific link. The guide does not apply changes.
+Review and confirm them in each editor. Use **F2** from a main tab to
+return to the guide, or **Esc** to go back or skip it.
+
+If the client did not open automatically, run:
 
 ```sh
 sudo /usr/local/bin/traffic-masq
 ```
 
-Set the device password on this first launch. Initial password setup requires
-a local root client; there is no default password.
+If you deferred password setup during installation, choose a device password
+of at least 12 characters on this first launch. Keep the daemon running and
+use the local client as root for this step. There is no default password.
 
 If the installer granted your user socket access, sign out and back in before
 running `traffic-masq` without sudo. The client will still ask for the device
