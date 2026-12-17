@@ -1454,6 +1454,11 @@ async fn dashboard_inventory_does_not_refetch_interface_configuration() {
     assert!(data.error.is_none(), "{:?}", data.error);
     assert_eq!(data.interfaces.len(), 1);
     assert_eq!(data.intent_revision, Some(7));
+    assert_eq!(data.managed.get("eth0"), Some(&false));
+    assert_eq!(
+        data.roles.get("eth0"),
+        Some(&traffic_masq_protocol::InterfaceRole::None)
+    );
     assert_eq!(mock.calls.lock().unwrap().len(), 4);
 }
 

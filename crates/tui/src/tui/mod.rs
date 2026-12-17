@@ -653,6 +653,9 @@ async fn run_loop(
                         pending_transactions::refresh(&mut app, client).await;
                     }
                     normalize_selection(&mut app);
+                    if !direct && app.screen == Screen::Dashboard {
+                        dashboard::refresh_sharing(&mut app, client).await;
+                    }
                     refresh_pending_screen(&mut app);
                     dashboard::record_traffic_samples(&mut app);
 
@@ -1883,7 +1886,7 @@ async fn handle_key(app: &mut TuiApp, key: KeyCode, client: &ApiClient, direct: 
         setup::key(app, key, client).await;
         return;
     }
-    if key == KeyCode::F(2) && setup::available(app, direct) {
+    if matches!(key, KeyCode::Char('g') | KeyCode::F(2)) && setup::available(app, direct) {
         app.guide.open = true;
         return;
     }
@@ -2180,10 +2183,15 @@ async fn load_daemon_dashboard(client: &ApiClient) -> DashboardData {
                 .filter_map(|entry| entry.observed.clone())
                 .collect();
             for entry in &interfaces {
-                if let Some(config) = &entry.configured {
-                    data.managed.insert(entry.name.clone(), config.managed);
-                    data.roles.insert(entry.name.clone(), config.role);
-                }
+                // A complete inventory explicitly reports unconfigured ports.
+                // Don't retain ownership or a role after the user removes it.
+                let config = entry.configured.as_ref();
+                data.managed
+                    .insert(entry.name.clone(), config.is_some_and(|c| c.managed));
+                data.roles.insert(
+                    entry.name.clone(),
+                    config.map_or(traffic_masq_protocol::InterfaceRole::None, |c| c.role),
+                );
             }
             data.base_config = base_config;
             data.inventory = Some(interfaces);

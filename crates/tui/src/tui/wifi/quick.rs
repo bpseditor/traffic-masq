@@ -84,7 +84,7 @@ fn prepare(app: &TuiApp) -> Result<WifiEditor, &'static str> {
         .next()
         .ok_or("No unused Wi-Fi radio. Check the adapter or open Wi-Fi manually.")?;
     if radios.next().is_some() {
-        return Err("Several radios available. Press F2 and select one with the arrows.");
+        return Err("Several radios available. Press g and select one with the arrows.");
     }
     if app.wifi_ui.ap_drafts.contains_key(&radio.interface) {
         return Err("Open your saved draft in Wi-Fi before starting quick setup.");

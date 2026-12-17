@@ -22,6 +22,32 @@ pub(super) struct View {
     list: ListState,
 }
 
+impl View {
+    pub(super) fn status_known(&self) -> bool {
+        self.error.is_none()
+    }
+    pub(super) fn recovery_hint(&self) -> Option<&'static str> {
+        if !self.status_known() {
+            return None;
+        }
+        match self.router.as_ref()?.status {
+            CoordinatorStatus::RollbackFailed => {
+                Some("Router rollback failed · [p] Check recovery details")
+            }
+            CoordinatorStatus::RecoveryRequired => {
+                Some("Router recovery required · [p] Check details")
+            }
+            CoordinatorStatus::CommitIndeterminate => {
+                Some("Router commit outcome unknown · [p] Check details")
+            }
+            CoordinatorStatus::RecoveredButJournalCleanupPending => {
+                Some("Router journal cleanup pending · [p] Check details")
+            }
+            CoordinatorStatus::Idle | CoordinatorStatus::Pending => None,
+        }
+    }
+}
+
 fn tokens(app: &TuiApp) -> Vec<String> {
     let mut tokens: Vec<_> = app
         .dashboard
