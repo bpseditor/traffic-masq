@@ -23,10 +23,11 @@ fn row_names(app: &TuiApp) -> Vec<String> {
         .collect::<Vec<_>>();
     if let Some(entries) = &app.dashboard.inventory {
         for entry in entries {
-            if entry
-                .configured
-                .as_ref()
-                .is_some_and(|config| config.dhcp_client.is_some())
+            if (entry.presence == traffic_masq_protocol::InterfacePresence::Present
+                || entry
+                    .configured
+                    .as_ref()
+                    .is_some_and(|config| config.dhcp_client.is_some()))
                 && !names.contains(&entry.name)
             {
                 names.push(entry.name.clone());
@@ -86,31 +87,22 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
     if inner.height == 0 {
         return;
     }
+    let detail_height = if inner.height >= 8 { 5 } else { 4 }.min(inner.height.saturating_sub(2));
     frame.render_widget(
-        Paragraph::new("Dynamic IPv4 uplinks — separate from the DHCP server")
+        Paragraph::new("Dynamic IPv4 uplinks · separate from the DHCP server · [i] edit port")
             .style(Style::default().fg(theme::MUTED)),
         Rect::new(inner.x, inner.y, inner.width, 1),
     );
-
-    frame.render_widget(
-        Paragraph::new("Configuration and disable require confirmation. Renew/reacquire are immediate. [c] resets DHCP policy.")
-            .style(Style::default().fg(theme::WARN)),
-        Rect::new(
-            inner.x,
-            inner.y.saturating_add(1),
-            inner.width,
-            inner.height.saturating_sub(1).min(1),
-        ),
-    );
     let list_area = Rect::new(
         inner.x,
-        inner.y.saturating_add(2),
+        inner.y + 1,
         inner.width,
-        inner.height.saturating_sub(2),
+        inner.height - 1 - detail_height,
     );
+    let details_area = Rect::new(inner.x, list_area.bottom(), inner.width, detail_height);
     let names = row_names(app);
     let selected = selected_row(app, &names);
-    let visible_items = (list_area.height / 5).max(1) as usize;
+    let visible_items = list_area.height.max(1) as usize;
     if selected < app.dhcp_ui.dhcp_client_scroll {
         app.dhcp_ui.dhcp_client_scroll = selected;
     } else if selected >= app.dhcp_ui.dhcp_client_scroll.saturating_add(visible_items) {
@@ -120,7 +112,7 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
     app.dhcp_ui.dhcp_client_scroll = app.dhcp_ui.dhcp_client_scroll.min(max_scroll);
 
     app.ui.list_area = Some(list_area);
-    app.ui.list_row_height = 5;
+    app.ui.list_row_height = 1;
     app.ui.list_count = names.len();
     app.ui.list_scroll_offset = app.dhcp_ui.dhcp_client_scroll;
 
@@ -136,6 +128,7 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
     }
 
     let mut lines = Vec::new();
+    let mut details = Vec::new();
     for name in names
         .iter()
         .skip(app.dhcp_ui.dhcp_client_scroll)
@@ -195,7 +188,10 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
                         .unwrap_or_else(|| "—".into())
                 )),
             ]));
-            lines.push(Line::from(format!(
+            if !is_selected {
+                continue;
+            }
+            details.push(Line::from(format!(
                 "  expiry {}  DNS {}",
                 status
                     .expires_at_unix
@@ -212,7 +208,7 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
                         .join(", ")
                 }
             )));
-            lines.push(Line::styled(
+            details.push(Line::styled(
                 status
                     .degraded_reason
                     .as_ref()
@@ -232,7 +228,7 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
                     theme::MUTED
                 }),
             ));
-            lines.push(Line::styled(
+            details.push(Line::styled(
                 "  [e] edit  [c] reset defaults  [r] renew  [x] release/reacquire  [d] disable",
                 Style::default().fg(theme::ACCENT),
             ));
@@ -248,22 +244,29 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
                     Style::default().fg(theme::MUTED),
                 ),
             ]));
-            lines.push(Line::styled(
-                "  Requires managed Input without static IPv4 (set in Interfaces).",
+            if !is_selected {
+                continue;
+            }
+            details.push(Line::styled(
+                "  Requires managed Input without static IPv4. Press i to edit this port.",
                 Style::default().fg(theme::MUTED),
             ));
-            lines.push(Line::styled(
+            details.push(Line::styled(
                 "  [e] configure  [c] enable with defaults",
                 Style::default().fg(theme::ACCENT),
             ));
-            lines.push(Line::from(""));
         }
-        lines.push(Line::from(format!(
+        details.push(Line::styled(
+            "  Renew/reacquire are immediate. Configure and disable require confirmation.",
+            Style::default().fg(theme::WARN),
+        ));
+        details.push(Line::from(format!(
             "  {}",
             super::interface_status::summary(app, name)
         )));
     }
     frame.render_widget(Paragraph::new(lines), list_area);
+    frame.render_widget(Paragraph::new(details), details_area);
 }
 
 pub(crate) async fn refresh(app: &mut TuiApp, client: &ApiClient) {
@@ -329,6 +332,18 @@ pub(crate) async fn handle_key(app: &mut TuiApp, key: KeyCode, client: &ApiClien
         return;
     };
     app.dhcp_ui.dhcp_client_selected = Some(interface.clone());
+    if key == KeyCode::Char('i') {
+        super::setup::focus_link(app, &interface);
+        if super::interfaces::selected_interface_name(app).as_deref() == Some(interface.as_str()) {
+            super::interfaces::open_editor(app, client).await;
+        } else {
+            app.push_message(
+                LogLevel::Warn,
+                "Interface unavailable. Refresh Interfaces first.",
+            );
+        }
+        return;
+    }
     if matches!(key, KeyCode::Char('e') | KeyCode::Enter) {
         super::dhcp_client_editor::open(app, client, interface).await;
         return;

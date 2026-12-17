@@ -159,6 +159,22 @@ contents. Schema changes must specify supported readers and upgrade/downgrade
 behavior for overrides, transaction journals, secret journals and ownership
 records; see [the recovery runbook](recovery.md) and [security notes](../SECURITY.md).
 
+## Multiple stopped journals
+
+Only explicit router recovery can proceed alongside independent stopped
+interface transactions. Under the execution reservation and coordinator lock,
+validate the exact stopped records, saved snapshot, committed and attempted
+intent, live router snapshot and runtime owners. Count absent DHCP servers,
+forwarding endpoints, saved route bindings and selectors as dependencies.
+Unknown providers, shared VPN, static routes, radio or DHCP client state,
+pending credentials and damaged firewall ownership require exclusive recovery.
+A cleanup fence, uncertain commit or nontransaction ownership block still wins.
+
+No automatic worker gets this permission. Recheck the remaining fences before
+restoration. An independent interface retains its own journal, stop, budget
+and admission rules throughout. Only the router can settle in this operation.
+A normal write must still pass ordinary admission.
+
 ## One recovery decision
 
 Every transactional path uses the same rules, whether triggered by failed
@@ -209,6 +225,12 @@ succeeds, the journal can retire and a returning adapter follows committed inten
 Restart behavior differs by coordinator: interface startup revalidates journals
 and ownership in a fresh bounded recovery session, including previously stopped
 attempts; stopped router recovery retains its explicit retry requirement.
+A final operator cancellation is an exception to automatic interface startup
+retry. Its interrupted or failed attempt requires an explicit retry. The saved
+snapshot, credentials, ownership and commit proof retain the same protection.
+After successful snapshot restoration, only a typed missing prerequisite in
+the final derived sharing refresh can be deferred by force cancellation.
+Ordinary rollback still requires that refresh.
 A device event alone cannot restart a stopped cycle. During an active cycle,
 repeated manual requests cannot renew its budget.
 See the [operator runbook](recovery.md) for retry limits, stopped cycles,

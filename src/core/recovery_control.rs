@@ -171,6 +171,8 @@ enum Phase {
 #[serde(deny_unknown_fields)]
 struct Control {
     version: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    final_pass: bool,
     journal_digest: Vec<u8>,
     phase: Phase,
     attempts: u32,
@@ -249,6 +251,7 @@ impl RecoveryState {
     pub async fn begin_apply(&self, journal: &Path) -> Result<ApplyGuard> {
         let mut control = Control {
             version: 1,
+            final_pass: false,
             journal_digest: digest(journal).await?,
             phase: Phase::Attempting,
             attempts: 0,
@@ -378,7 +381,13 @@ impl RecoveryState {
         };
         // Even a manual retry cannot hide corrupt durable control behind a cache.
         let mut control: Control = serde_json::from_slice(&bytes)?;
-        anyhow::ensure!(control.version == 1, "unsupported recovery control version");
+        anyhow::ensure!(
+            matches!(
+                (control.version, control.final_pass),
+                (1, false) | (2, true)
+            ) && !(control.final_pass && control.phase == Phase::Ready),
+            "unsupported recovery control version or cancellation state"
+        );
         if control.journal_digest != expected {
             return Ok(None);
         }
@@ -443,6 +452,7 @@ impl RecoveryState {
     ) -> Result<()> {
         let control = Control {
             version: 1,
+            final_pass: false,
             journal_digest: digest(journal).await.unwrap_or_default(),
             phase: Phase::Stopped,
             attempts: 0,
@@ -508,8 +518,18 @@ impl RecoveryState {
         interface: Option<&str>,
         except: Option<&Path>,
     ) -> Result<()> {
+        self.check_runtime_excluding(root, interface, except, &[])
+    }
+
+    pub(super) fn check_runtime_excluding(
+        &self,
+        root: &Path,
+        interface: Option<&str>,
+        except: Option<&Path>,
+        independent: &[PathBuf],
+    ) -> Result<()> {
         for path in self.stopped_journals(root) {
-            if except == Some(path.as_path()) {
+            if except == Some(path.as_path()) || independent.contains(&path) {
                 continue;
             }
             let scoped = path.parent() == Some(root.join("interface-transactions").as_path());
@@ -523,12 +543,50 @@ impl RecoveryState {
         Ok(())
     }
 
+    /// A scope decision cannot be based on a replaced journal or just a filename.
+    pub(super) async fn verify_stopped_snapshot(&self, journal: &Path, bytes: &[u8]) -> Result<()> {
+        let expected = Sha256::digest(bytes).to_vec();
+        let path = control_path(journal);
+        anyhow::ensure!(
+            crate::atomic_file::regular_file_exists(&path)?,
+            "missing recovery decision"
+        );
+        let control: Control = serde_json::from_slice(&tokio::fs::read(path).await?)?;
+        let matches = |c: &Control| {
+            c.phase == Phase::Stopped
+                && c.journal_digest == expected
+                && matches!((c.version, c.final_pass), (1, false) | (2, true))
+        };
+        anyhow::ensure!(
+            matches(&control)
+                && self
+                    .inner
+                    .control
+                    .controls
+                    .lock()
+                    .expect("recovery control lock")
+                    .get(journal)
+                    .is_some_and(matches),
+            "recovery scope changed; reload recovery state"
+        );
+        Ok(())
+    }
+
     /// Load a persisted stop before startup mutates runtime consumers.
     pub async fn restore_stop(&self, journal: &Path) -> Result<bool> {
         Ok(self
             .load(journal)
             .await?
             .is_some_and(|control| control.phase == Phase::Stopped))
+    }
+
+    /// Startup may renew ordinary interface recovery, never a final operator stop.
+    /// The caller checks completion and commit proof before consulting this record.
+    pub(crate) async fn final_pass_stopped(&self, journal: &Path) -> Result<bool> {
+        Ok(self
+            .load(journal)
+            .await?
+            .is_some_and(|control| control.final_pass))
     }
 
     pub fn forget(&self, journal: &Path) {
@@ -554,12 +612,25 @@ impl RecoveryState {
         manual: bool,
         work: F,
     ) -> Result<T> {
+        self.run_attempt(journal, manual, false, work).await
+    }
+
+    /// Final cancellation may only use an existing matching recovery record.
+    /// A failed final pass stops even a transient cycle, including on restart.
+    pub(crate) async fn run_attempt<T, F: Future<Output = Result<T>>>(
+        &self,
+        journal: &Path,
+        manual: bool,
+        final_pass: bool,
+        work: F,
+    ) -> Result<T> {
         let mut previous = match self.load(journal).await {
             Ok(previous) => previous,
             Err(error) => {
                 // Fail closed even for unreadable/malformed control metadata.
                 let control = Control {
                     version: 1,
+                    final_pass: false,
                     journal_digest: digest(journal).await.unwrap_or_default(),
                     phase: Phase::Stopped,
                     attempts: MAX_ATTEMPTS,
@@ -576,6 +647,16 @@ impl RecoveryState {
                 return Err(error.context("recovery control untrusted; automatic recovery stopped"));
             }
         };
+        if final_pass {
+            anyhow::ensure!(
+                manual
+                    && previous.as_ref().is_some_and(|control| matches!(
+                        control.phase,
+                        Phase::Ready | Phase::Stopped
+                    )),
+                "no matching failed recovery journal for cancellation"
+            );
+        }
         // The scope lock is held by this caller. An attempting record cannot have
         // another live owner; cancellation may have occurred while its first
         // metadata write was still awaiting completion, before a guard existed.
@@ -612,6 +693,7 @@ impl RecoveryState {
             Some(control) if !(manual && control.phase == Phase::Stopped) => control,
             _ => Control {
                 version: 1,
+                final_pass: false,
                 journal_digest: digest(journal).await?,
                 phase: Phase::Ready,
                 attempts: 0,
@@ -632,6 +714,10 @@ impl RecoveryState {
                 control.failure_kind,
                 control.last_error
             );
+        }
+        if final_pass {
+            control.version = 2;
+            control.final_pass = true;
         }
         control.attempts += 1;
         control.phase = Phase::Attempting;
@@ -679,7 +765,8 @@ impl RecoveryState {
             Err(error) => {
                 control.failure_kind = classify(&error);
                 control.last_error = format!("{error:#}");
-                control.phase = if automatic(control.failure_kind)
+                control.phase = if !final_pass
+                    && automatic(control.failure_kind)
                     && control.attempts < MAX_ATTEMPTS
                     && tokio::time::Instant::now() < cycle_deadline
                 {

@@ -313,7 +313,16 @@ fn client_list_shows_failure_reason_and_scrolls_with_correct_mouse_rows() {
         .collect();
     assert!(text.contains("DHCP socket unavailable"));
     assert!(text.contains("[d] disable"));
-    assert_eq!(app.ui.list_row_height, 5);
+    assert_eq!(app.ui.list_row_height, 1);
     assert_eq!(app.ui.list_scroll_offset, 1);
-    assert_eq!(app.ui.list_area.unwrap().y, 3);
+    assert_eq!(app.ui.list_area.unwrap().y, 2);
+}
+
+#[test]
+fn client_list_includes_present_ports_without_a_policy() {
+    let mut app = TuiApp::default();
+    let mut port = inventory_entry("lan0", None);
+    port.presence = traffic_masq_protocol::InterfacePresence::Present;
+    app.dashboard.inventory = Some(vec![port]);
+    assert_eq!(row_names(&app), vec!["lan0"]);
 }

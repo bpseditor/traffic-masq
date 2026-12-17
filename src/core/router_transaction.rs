@@ -1,5 +1,7 @@
 pub use traffic_masq_protocol::CoordinatorStatus;
 
+mod scope;
+
 use crate::core::mutation::NetworkMutationGate;
 use crate::core::recovery_control;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -74,6 +76,10 @@ pub struct StalePlanError;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[error("no router transaction is pending")]
 pub struct NoPendingTransactionError;
+
+#[derive(Debug, thiserror::Error)]
+#[error("Recovery blocked: {0}")]
+pub(crate) struct RecoveryConflict(String);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoordinatorView {
@@ -154,6 +160,7 @@ struct ApplyRegistration {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RollbackTrigger {
+    ForceCancel,
     Manual,
     Timeout,
     Startup,
@@ -601,7 +608,7 @@ impl RouterTransactionCoordinator {
                 return Err(CoordinatorConflict::RollbackRecoveryRequired.into())
             }
         }
-        if dataplane_only && !self.inner.manager.dataplane_needs_reconcile(&desired).await {
+        if dataplane_only && !self.inner.manager.check_dataplane_repair(&desired).await? {
             self.inner.manager.preflight(&desired).await?;
             let committed = self
                 .inner
@@ -810,7 +817,7 @@ impl RouterTransactionCoordinator {
                 self.spawn_timer(failure.token.clone(), false);
             }
         }
-        result
+        result.map(|_| ())
     }
 
     fn observe(state: &CoordinatorState) -> CoordinatorView {
@@ -889,6 +896,17 @@ impl RouterTransactionCoordinator {
 
     /// Restore the pending snapshot only when its token matches the supplied token.
     pub(crate) async fn rollback_with_token(&self, token: &str) -> Result<()> {
+        self.finish_recovery(token, RollbackTrigger::Manual)
+            .await
+            .map(|_| ())
+    }
+
+    pub(crate) async fn force_cancel(&self, token: &str) -> Result<bool> {
+        self.finish_recovery(token, RollbackTrigger::ForceCancel)
+            .await
+    }
+
+    async fn finish_recovery(&self, token: &str, trigger: RollbackTrigger) -> Result<bool> {
         let mut state = self.inner.state.lock().await;
         let expected = match &*state {
             CoordinatorState::Pending(pending) => &pending.token,
@@ -899,10 +917,17 @@ impl RouterTransactionCoordinator {
             expected == token,
             "router transaction token does not match pending transaction"
         );
-        let result = self
-            .rollback_locked(&mut state, RollbackTrigger::Manual)
-            .await;
-        if result.is_err() && !self.recovery().stopped(&self.inner.journal) {
+        if trigger == RollbackTrigger::ForceCancel {
+            anyhow::ensure!(
+                matches!(&*state, CoordinatorState::RollbackFailed(_)),
+                "only a failed router rollback can be cancelled"
+            );
+        }
+        let result = self.rollback_locked(&mut state, trigger).await;
+        if trigger == RollbackTrigger::Manual
+            && result.is_err()
+            && !self.recovery().stopped(&self.inner.journal)
+        {
             if let CoordinatorState::RollbackFailed(failure) = &*state {
                 self.spawn_timer(failure.token.clone(), false);
             }
@@ -960,7 +985,7 @@ impl RouterTransactionCoordinator {
         &self,
         state: &mut CoordinatorState,
         trigger: RollbackTrigger,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         self.recovery().check_commit(
             self.inner
                 .overrides
@@ -970,18 +995,14 @@ impl RouterTransactionCoordinator {
         )?;
         let manual = matches!(
             trigger,
-            RollbackTrigger::Manual | RollbackTrigger::AdministrativeShutdown
+            RollbackTrigger::Manual
+                | RollbackTrigger::AdministrativeShutdown
+                | RollbackTrigger::ForceCancel
         );
         if manual {
-            self.recovery().check_rollback_scope(
-                self.inner
-                    .overrides
-                    .path()
-                    .parent()
-                    .expect("state directory"),
-                None,
-                &self.inner.journal,
-            )?;
+            self.admit_recovery(state, trigger)
+                .await
+                .map_err(|error| RecoveryConflict(format!("{error:#}")))?;
         }
         let recovery_desired = match &*state {
             CoordinatorState::RollbackFailed(failure) => failure.recovery_desired.clone(),
@@ -1026,10 +1047,13 @@ impl RouterTransactionCoordinator {
             }
             self.transition(state, CoordinatorState::Idle);
             self.notify_idle();
-            return if trigger == RollbackTrigger::Manual {
+            return if matches!(
+                trigger,
+                RollbackTrigger::Manual | RollbackTrigger::ForceCancel
+            ) {
                 Err(NoPendingTransactionError.into())
             } else {
-                Ok(())
+                Ok(false)
             };
         }
         let journal_exists = match crate::atomic_file::regular_file_exists(&self.inner.journal) {
@@ -1051,6 +1075,9 @@ impl RouterTransactionCoordinator {
                 return Err(error.into());
             }
         };
+        if trigger == RollbackTrigger::ForceCancel {
+            anyhow::ensure!(journal_exists, "cancellation requires recovery evidence");
+        }
         if manual && !journal_exists {
             self.write_journal(
                 candidate.base_revision(),
@@ -1060,32 +1087,41 @@ impl RouterTransactionCoordinator {
             )
             .await?;
         }
-        let failures = self
-            .rollback_snapshot(&token, &snapshot, manual, recovery_desired.as_ref())
+        let result = self
+            .restore_snapshot(
+                &token,
+                &snapshot,
+                manual,
+                recovery_desired.as_ref(),
+                trigger == RollbackTrigger::ForceCancel,
+            )
             .await;
-        if failures.is_empty() {
-            self.transition(state, CoordinatorState::Idle);
-            self.notify_idle();
-            if trigger == RollbackTrigger::Timeout {
-                tracing::warn!("router transaction automatically rolled back after timeout");
+        match result {
+            Ok(deferred) => {
+                self.transition(state, CoordinatorState::Idle);
+                self.notify_idle();
+                if trigger == RollbackTrigger::Timeout {
+                    tracing::warn!("router transaction automatically rolled back after timeout");
+                }
+                Ok(deferred)
             }
-            Ok(())
-        } else {
-            let message = failures.join("; ");
-            self.transition(
-                state,
-                CoordinatorState::RollbackFailed(RollbackFailure {
-                    recovery_desired: recovery_desired.clone(),
-                    token,
-                    candidate,
-                    snapshot,
-                    failures,
-                }),
-            );
-            Err(anyhow::anyhow!("router rollback failed: {message}"))
+            Err(error) => {
+                let message = format!("{error:#}");
+                let failures = vec![message.clone()];
+                self.transition(
+                    state,
+                    CoordinatorState::RollbackFailed(RollbackFailure {
+                        recovery_desired: recovery_desired.clone(),
+                        token,
+                        candidate,
+                        snapshot,
+                        failures,
+                    }),
+                );
+                Err(anyhow::anyhow!("router rollback failed: {message}"))
+            }
         }
     }
-
     async fn rollback_snapshot(
         &self,
         token: &str,
@@ -1093,9 +1129,38 @@ impl RouterTransactionCoordinator {
         manual: bool,
         recovery_desired: Option<&RouterDesired>,
     ) -> Vec<String> {
-        let result = self
-            .recovery()
-            .run(&self.inner.journal, manual, async {
+        self.restore_snapshot(token, snapshot, manual, recovery_desired, false)
+            .await
+            .err()
+            .map(|error| vec![format!("{error:#}")])
+            .unwrap_or_default()
+    }
+
+    async fn restore_snapshot(
+        &self,
+        token: &str,
+        snapshot: &RouterSnapshot,
+        manual: bool,
+        recovery_desired: Option<&RouterDesired>,
+        final_pass: bool,
+    ) -> Result<bool> {
+        self.recovery()
+            .run_attempt(&self.inner.journal, manual, final_pass, async {
+                // Startup and timers never infer permission from a second journal.
+                if !manual {
+                    self.recovery()
+                        .check_rollback_scope(
+                            self.inner.journal.parent().expect("state directory"),
+                            None,
+                            &self.inner.journal,
+                        )
+                        .map_err(|error| {
+                            recovery_control::failure(
+                                recovery_control::FailureKind::Conflict,
+                                format!("{error:#}"),
+                            )
+                        })?;
+                }
                 if let Some(desired) = recovery_desired {
                     self.inner
                         .manager
@@ -1109,20 +1174,21 @@ impl RouterTransactionCoordinator {
                     .restore(Some(token))
                     .await
                     .context("failed to restore provisioning secrets")?;
-                self.inner.manager.rollback_to_classified(snapshot).await?;
+                let deferred = if final_pass {
+                    self.inner.manager.cancel_to_snapshot(snapshot).await?
+                } else {
+                    self.inner.manager.rollback_to_classified(snapshot).await?;
+                    false
+                };
                 if restored {
                     secrets.finish(Some(token)).await?;
                 }
                 self.retain_committed_router_interfaces_for_recovery()
                     .await?;
                 self.clear_journal().await?;
-                Ok(())
+                Ok(deferred)
             })
-            .await;
-        result
-            .err()
-            .map(|error| vec![format!("{error:#}")])
-            .unwrap_or_default()
+            .await
     }
 
     /// Shutdown is automatic work and must never restart a stopped cycle.
@@ -1130,6 +1196,7 @@ impl RouterTransactionCoordinator {
         let mut state = self.inner.state.lock().await;
         self.rollback_locked(&mut state, RollbackTrigger::Shutdown)
             .await
+            .map(|_| ())
     }
 
     /// Explicit stop retries pending recovery but still respects durable commit proof.
@@ -1137,6 +1204,7 @@ impl RouterTransactionCoordinator {
         let mut state = self.inner.state.lock().await;
         self.rollback_locked(&mut state, RollbackTrigger::AdministrativeShutdown)
             .await
+            .map(|_| ())
     }
 
     async fn retain_committed_router_interfaces(&self) -> Result<()> {

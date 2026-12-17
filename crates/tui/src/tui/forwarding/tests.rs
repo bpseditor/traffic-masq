@@ -150,6 +150,7 @@ fn connection(from: &str, to: &str) -> ForwardingConfig {
 
 fn editor() -> ForwardingEditor {
     ForwardingEditor {
+        return_screen: Screen::Router,
         rules: vec![connection("lan0", "wan0")],
         editing: Some(0),
         interfaces: vec!["lan0".into(), "wan0".into(), "wg0".into()],
@@ -761,4 +762,113 @@ async fn sharing_opens_missing_device_settings_with_offline_edit_and_delete_avai
             .collect();
         assert!(notices.contains("edit or delete settings"));
     }
+}
+
+#[tokio::test]
+async fn review_shortcut_validates_before_preview_and_retains_draft_on_failure() {
+    use traffic_masq_protocol::ControlResponse;
+    for click in [false, true] {
+        let mock = super::super::test_api::mock(vec![ControlResponse::Error {
+            message: "preview unavailable".into(),
+        }])
+        .await;
+        let mut app = TuiApp {
+            screen: Screen::Forwarding,
+            ..Default::default()
+        };
+        app.ui.input_enabled = true;
+        let mut form = editor();
+        form.field = Field::From;
+        form.from = form.to;
+        app.router_ui.forwarding = Some(form);
+        super::super::handle_key(&mut app, KeyCode::Char('v'), &mock.client, false).await;
+        assert_eq!(app.router_ui.forwarding.as_ref().unwrap().field, Field::To);
+        assert!(mock.calls.lock().unwrap().is_empty());
+        assert!(!app.router.staged);
+        app.router_ui.forwarding.as_mut().unwrap().from = 0;
+        let key = if click {
+            focus_action(&mut app, 1);
+            KeyCode::Enter
+        } else {
+            KeyCode::Char('v')
+        };
+        super::super::handle_key(&mut app, key, &mock.client, false).await;
+        assert!(app.router.staged);
+        assert_eq!(app.screen, Screen::Router);
+        assert_eq!(app.router.pane, RouterPane::Sharing);
+        let calls = mock.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].body["type"], "router_intent_preview");
+    }
+}
+
+#[tokio::test]
+async fn empty_list_enter_opens_add_and_source_input_never_triggers_review() {
+    let mut app = TuiApp::default();
+    app.router.staged = true;
+    app.router.proposed_router_config.forwarding = Some(vec![]);
+    app.dashboard.interfaces = vec![
+        interface_status("lan0", false),
+        interface_status("wan0", true),
+    ];
+    let client = ApiClient::new("/must-not-connect");
+    handle_list_key(&mut app, KeyCode::Enter, &client).await;
+    assert_eq!(app.screen, Screen::Forwarding);
+    let form = app.router_ui.forwarding.as_mut().unwrap();
+    assert!(form.editing.is_none());
+    form.advanced = true;
+    form.field = Field::Source;
+    handle_key(&mut app, KeyCode::Char('v'), &client).await;
+    assert_eq!(
+        app.router_ui.forwarding.as_ref().unwrap().field,
+        Field::Source
+    );
+    assert_eq!(app.screen, Screen::Forwarding);
+}
+
+#[tokio::test]
+async fn dhcp_sharing_keeps_selected_lan_and_finds_existing_draft_without_duplication() {
+    let client = ApiClient::new("/must-not-connect");
+    let mut app = TuiApp {
+        screen: Screen::DhcpInterfaceList,
+        ..Default::default()
+    };
+    app.ui.input_enabled = true;
+    app.router.staged = true;
+    app.router.proposed_router_config.forwarding = Some(vec![connection("lan0", "wan0")]);
+    for name in ["lan0", "lan1"] {
+        let mut port = saved_missing_device();
+        port.name = name.into();
+        port.presence = traffic_masq_protocol::InterfacePresence::Present;
+        app.router.saved_interfaces.push(port);
+        app.dashboard.interfaces.push(interface_status(name, false));
+    }
+    app.dashboard
+        .interfaces
+        .push(interface_status("wan0", true));
+    app.dashboard.inventory = Some(app.router.saved_interfaces.clone());
+    app.interface_ui.selected_inventory_interface = 1;
+    let before = app.router.proposed_router_config.clone();
+    super::super::handle_key(&mut app, KeyCode::Char('s'), &client, false).await;
+    let form = app.router_ui.forwarding.as_ref().unwrap();
+    assert_eq!(form.interfaces[form.from], "lan1");
+    assert_eq!(form.interfaces[form.to], "wan0");
+    handle_key(&mut app, KeyCode::Esc, &client).await;
+    assert_eq!(app.screen, Screen::DhcpInterfaceList);
+    assert_eq!(app.router.proposed_router_config, before);
+    app.dashboard.interfaces[2].has_default_route = false;
+    open_from_dhcp(&mut app, &client).await;
+    assert_eq!(app.screen, Screen::DhcpInterfaceList);
+    assert!(app.router_ui.forwarding.is_none());
+    app.router
+        .proposed_router_config
+        .forwarding
+        .as_mut()
+        .unwrap()
+        .push(connection("lan1", "wan0"));
+    open_from_dhcp(&mut app, &client).await;
+    assert_eq!(app.screen, Screen::Router);
+    assert_eq!(app.router.pane, RouterPane::Sharing);
+    assert_eq!(app.router.selected_connection, 1);
+    assert_eq!(displayed_rules(&app.router).unwrap().len(), 2);
 }

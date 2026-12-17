@@ -516,19 +516,6 @@ pub(crate) fn render_route_editor(frame: &mut ratatui::Frame<'_>, area: Rect, ap
         )
     };
 
-    let action = |label: &str, active: bool| {
-        let marker = if active { "▶ " } else { "  " };
-        let style = if active {
-            Style::default()
-                .fg(theme::SELECTED_FG)
-                .bg(theme::SELECTED_BG)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(theme::ACCENT)
-        };
-        Line::styled(format!("{marker}{label}"), style)
-    };
-
     let iface_display = editor
         .output_interface
         .as_deref()
@@ -574,26 +561,21 @@ pub(crate) fn render_route_editor(frame: &mut ratatui::Frame<'_>, area: Rect, ap
         ),
     ];
 
-    let save_row = lines.len() as u16;
-    let save_label = "[Save route]";
-    app.ui.buttons.push((
-        Rect {
-            x: inner.x,
-            y: inner.y + save_row,
-            width: save_label.len() as u16 + 2,
-            height: 1,
-        },
-        0,
-    ));
-    lines.push(action(save_label, editor.field == RouteEditorField::Save));
-
-    lines.push(Line::from(""));
+    let bar = crate::tui::layout::ActionBar::new(inner.width, ["Save route"]);
+    let [body, controls] = bar.split(inner);
     lines.push(Line::styled(
-        "Navigation: Tab/Down: next | BackTab/Up: prev | Space: toggle/cycle | Enter: save/next | Esc: cancel",
+        "Tab: next field   Space: change option   Esc: cancel",
         Style::default().fg(theme::MUTED),
     ));
-
-    frame.render_widget(Paragraph::new(lines), inner);
+    let offset = crate::tui::layout::focused_lines_offset(&lines, body.height);
+    frame.render_widget(Paragraph::new(lines).scroll((offset as u16, 0)), body);
+    bar.render(
+        frame,
+        controls,
+        &mut app.ui,
+        (editor.field == RouteEditorField::Save).then_some(0),
+        &[],
+    );
 }
 
 pub(crate) fn focus_route_editor_action(app: &mut TuiApp, _slot: usize) {

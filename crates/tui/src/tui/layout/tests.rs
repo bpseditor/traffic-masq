@@ -106,3 +106,38 @@ fn wrapping_form_rows_preserves_cursor_style_and_graphemes() {
     assert_eq!(rows[1].spans[0].content, "e\u{301}");
     assert_eq!(rows[1].spans[0].style, cursor);
 }
+
+#[test]
+fn action_bar_wraps_and_keeps_mapped_mouse_slots_on_visible_labels() {
+    let labels = [(8, "Check"), (4, "Review settings"), (7, "Remove")];
+    for width in [24, 78, 118] {
+        let bar = ActionBar::mapped(width, labels);
+        let mut ui = UiLayout::default();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width + 2, 9)).unwrap();
+        let area = Rect::new(1, 1, width, 7);
+        let [content, controls] = bar.split(area);
+        terminal
+            .draw(|frame| bar.render(frame, controls, &mut ui, Some(4), &[7]))
+            .unwrap();
+        assert_eq!(ui.buttons.len(), labels.len());
+        let buffer = terminal.backend().buffer();
+        for (i, (rect, slot)) in ui.buttons.iter().enumerate() {
+            assert_eq!(*slot, labels[i].0);
+            assert!(rect.y >= content.bottom());
+            assert!(rect.bottom() <= area.bottom());
+            assert!(ui.buttons[..i]
+                .iter()
+                .all(|(other, _)| !other.intersects(*rect)));
+            let rendered: String = (rect.x..rect.right())
+                .map(|x| buffer[(x, rect.y)].symbol())
+                .collect();
+            assert_eq!(rendered, format!("[{}]", labels[i].1));
+        }
+        let active = ui.buttons[1].0;
+        assert_eq!(buffer[(active.x, active.y)].bg, theme::SELECTED_BG);
+        let warning = ui.buttons[2].0;
+        assert_eq!(warning.right(), area.right());
+        assert_eq!(buffer[(warning.x, warning.y)].fg, theme::WARN);
+    }
+}

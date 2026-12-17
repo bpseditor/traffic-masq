@@ -41,6 +41,23 @@ pub(crate) struct DhcpEditor {
 }
 
 impl DhcpEditor {
+    fn values(&self) -> [&str; 5] {
+        [
+            &self.pool_start,
+            &self.pool_end,
+            &self.router,
+            &self.dns_servers,
+            &self.lease_seconds,
+        ]
+    }
+
+    fn open(self, app: &mut TuiApp) {
+        app.dhcp_ui.server_original = self.values().map(str::to_owned);
+        app.dhcp_ui.server_exit_requested = false;
+        app.dhcp_ui.dhcp_editor = Some(self);
+        app.screen = Screen::DhcpEditor;
+    }
+
     fn edit_request(&self) -> anyhow::Result<DhcpEditRequest> {
         let dns_servers = self
             .dns_servers
@@ -253,6 +270,16 @@ const DHCP_LEASES_LABEL: &str = "View leases";
 const DHCP_DISABLE_LABEL: &str = "Disable DHCP";
 
 pub(crate) fn render_dhcp_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiApp) {
+    if let Some(dialog) = exit_confirmation(app) {
+        dialog.render(
+            frame,
+            area,
+            &mut app.ui,
+            app.confirmation.confirmation_focus,
+            app.confirmation.confirmation_scroll,
+        );
+        return;
+    }
     let Some(editor) = &app.dhcp_ui.dhcp_editor else {
         return;
     };
@@ -271,7 +298,7 @@ pub(crate) fn render_dhcp_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app
         } else {
             Style::default()
         };
-        let mut spans = vec![Span::styled(format!("{marker} {label}: "), style)];
+        let mut spans = vec![Span::styled(format!("{marker} {label:<18}"), style)];
         spans.extend(super::input::render_value_with_cursor(
             value,
             editor.cursor,
@@ -280,33 +307,27 @@ pub(crate) fn render_dhcp_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app
         ));
         Line::from(spans)
     };
-    let action = |label: &str, active: bool| {
-        let marker = if active { "▶ " } else { "  " };
-        let style = if active {
-            Style::default()
-                .fg(theme::ACCENT)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(theme::ACCENT)
-        };
-        Line::styled(format!("{marker}{label}"), style)
-    };
     let offline = editor.offline_intent.is_some();
-    let save_label = if offline {
-        "Save DHCP for device return"
-    } else {
-        DHCP_SAVE_LABEL
-    };
-    let disable_label = if offline {
-        "Remove saved DHCP settings"
-    } else {
-        DHCP_DISABLE_LABEL
+    let block = panel(&format!("DHCP server  /  {}", editor.interface));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let [body, hint, bar] = Layout::vertical([
+        Constraint::Min(8),
+        Constraint::Length(1),
+        Constraint::Length(2),
+    ])
+    .areas(inner);
+    let title = |label| {
+        Line::styled(
+            label,
+            Style::default()
+                .fg(theme::MUTED)
+                .add_modifier(Modifier::BOLD),
+        )
     };
     let mut lines = vec![
-        Line::from(format!(
-            "Interface: {}",
-            super::interface_status::describe(app, &editor.interface)
-        )),
+        super::interface_status::summary_line(app, &editor.interface),
+        title("Address pool"),
         field(
             "Pool start",
             &editor.pool_start,
@@ -317,58 +338,59 @@ pub(crate) fn render_dhcp_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app
             &editor.pool_end,
             editor.field == DhcpField::PoolEnd,
         ),
+        title("Client settings"),
         field("Router", &editor.router, editor.field == DhcpField::Router),
         field(
-            "DNS servers (comma-separated)",
+            "DNS servers",
             &editor.dns_servers,
             editor.field == DhcpField::DnsServers,
         ),
         field(
-            "Lease seconds",
+            "Lease (seconds)",
             &editor.lease_seconds,
             editor.field == DhcpField::LeaseSeconds,
         ),
-        Line::styled(
-            if offline {
-                "Device missing: saves settings for when it returns."
-            } else {
-                "Applies temporarily; confirmation is required to save."
-            },
-            Style::default().fg(theme::MUTED),
-        ),
-        Line::styled(
-            "arrows: move | Enter: activate | type digits, '.', ',' to edit",
-            Style::default().fg(theme::MUTED),
-        ),
-        Line::from(""),
     ];
-
-    let mut button_rows: Vec<(u16, &str, usize)> = Vec::new();
-
-    button_rows.push((lines.len() as u16, save_label, 0));
-    lines.push(action(save_label, editor.field == DhcpField::Save));
-
-    button_rows.push((lines.len() as u16, DHCP_LEASES_LABEL, 1));
-    lines.push(action(DHCP_LEASES_LABEL, editor.field == DhcpField::Leases));
-
-    button_rows.push((lines.len() as u16, disable_label, 2));
-    lines.push(action(disable_label, editor.field == DhcpField::Disable));
-
-    let block = panel("DHCP editor");
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    for (row_index, label, slot) in button_rows {
-        app.ui.buttons.push((
-            Rect {
-                x: inner.x,
-                y: inner.y + row_index,
-                width: label.len() as u16,
-                height: 1,
-            },
-            slot,
-        ));
+    if body.height >= 10 {
+        lines.insert(4, Line::from(""));
+        lines.insert(1, Line::from(""));
     }
-    frame.render_widget(Paragraph::new(lines), inner);
+    frame.render_widget(Paragraph::new(lines), body);
+    let help = match editor.field {
+        DhcpField::DnsServers => "Separate DNS addresses with commas.",
+        DhcpField::LeaseSeconds => "Duration in seconds. Leave blank for the default.",
+        DhcpField::Disable if offline => "Remove the saved DHCP configuration for this device.",
+        DhcpField::Disable => "Stop serving new leases on this interface.",
+        _ if offline => "Saved settings take effect automatically when the device returns.",
+        _ => "Changes are temporary until you confirm them.",
+    };
+    frame.render_widget(
+        Paragraph::new(help).style(Style::default().fg(theme::MUTED)),
+        hint,
+    );
+    let labels = [
+        if offline {
+            "Save for device return"
+        } else {
+            DHCP_SAVE_LABEL
+        },
+        DHCP_LEASES_LABEL,
+        if offline {
+            "Remove saved DHCP"
+        } else {
+            DHCP_DISABLE_LABEL
+        },
+    ];
+    let selected = [DhcpField::Save, DhcpField::Leases, DhcpField::Disable]
+        .iter()
+        .position(|field| *field == editor.field);
+    super::layout::ActionBar::new(bar.width, labels).render(
+        frame,
+        bar,
+        &mut app.ui,
+        selected,
+        &[2],
+    );
 }
 
 pub(crate) fn render_dhcp_leases(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiApp) {
@@ -492,6 +514,13 @@ pub(crate) async fn handle_dhcp_interface_list_key(
     client: &ApiClient,
 ) {
     match key {
+        KeyCode::Char('s') => super::forwarding::open_from_dhcp(app, client).await,
+        KeyCode::Char('l') => {
+            if let Some(name) = super::interfaces::selected_interface_name(app) {
+                open_dhcp_leases(app, client, name, Screen::DhcpInterfaceList).await;
+            }
+        }
+        KeyCode::Char('i') => super::interfaces::open_editor(app, client).await,
         KeyCode::Esc => app.screen = Screen::Dashboard,
         KeyCode::Up => {
             super::interfaces::set_interface_selection(
@@ -593,7 +622,7 @@ pub(crate) async fn open_dhcp_editor(app: &mut TuiApp, client: &ApiClient) {
         }) => {
             let pool_start = spec.pool_start.to_string();
             let cursor = super::input::grapheme_count(&pool_start);
-            app.dhcp_ui.dhcp_editor = Some(DhcpEditor {
+            DhcpEditor {
                 interface,
                 offline_intent,
                 field: DhcpField::PoolStart,
@@ -608,8 +637,8 @@ pub(crate) async fn open_dhcp_editor(app: &mut TuiApp, client: &ApiClient) {
                     .join(","),
                 lease_seconds: spec.lease_seconds.to_string(),
                 cursor,
-            });
-            app.screen = Screen::DhcpEditor;
+            }
+            .open(app);
         }
         Ok(Response::DhcpConfig { spec: None, .. }) => {
             let defaults = match super::dns_defaults::fetch(client).await {
@@ -657,7 +686,7 @@ pub(crate) async fn open_dhcp_editor(app: &mut TuiApp, client: &ApiClient) {
                 .map(|(start, end)| (start.to_string(), end.to_string()))
                 .unwrap_or_default();
             let cursor = super::input::grapheme_count(&pool_start);
-            app.dhcp_ui.dhcp_editor = Some(DhcpEditor {
+            DhcpEditor {
                 interface,
                 offline_intent,
                 field: DhcpField::PoolStart,
@@ -667,8 +696,8 @@ pub(crate) async fn open_dhcp_editor(app: &mut TuiApp, client: &ApiClient) {
                 dns_servers: super::dns_defaults::format_servers(&defaults),
                 lease_seconds: "86400".to_string(),
                 cursor,
-            });
-            app.screen = Screen::DhcpEditor;
+            }
+            .open(app);
         }
         Ok(Response::Error { message }) => app.push_message(LogLevel::Error, message),
         Ok(response) => app.push_message(
@@ -808,14 +837,42 @@ pub(crate) async fn handle_dhcp_leases_key(app: &mut TuiApp, key: KeyCode, clien
     }
 }
 
+pub(super) fn exit_confirmation(app: &TuiApp) -> Option<super::confirmation::Dialog> {
+    let editor = app.dhcp_ui.dhcp_editor.as_ref()?;
+    app.dhcp_ui.server_exit_requested.then(|| {
+        super::confirmation::discard_edits_dialog(
+            "Leave DHCP server editor?",
+            format!("Interface: {}", editor.interface),
+        )
+    })
+}
+
 pub(crate) async fn handle_dhcp_editor_key(app: &mut TuiApp, key: KeyCode, client: &ApiClient) {
     let Some(editor) = app.dhcp_ui.dhcp_editor.as_mut() else {
         app.screen = Screen::DhcpInterfaceList;
         return;
     };
 
+    if app.dhcp_ui.server_exit_requested {
+        match key {
+            KeyCode::Enter => {
+                app.dhcp_ui.dhcp_editor = None;
+                app.screen = Screen::DhcpInterfaceList;
+            }
+            KeyCode::Esc => {}
+            _ => return,
+        }
+        app.dhcp_ui.server_exit_requested = false;
+        return;
+    }
     match key {
-        KeyCode::Esc => app.screen = Screen::DhcpInterfaceList,
+        KeyCode::Esc if editor.values() != app.dhcp_ui.server_original => {
+            app.dhcp_ui.server_exit_requested = true
+        }
+        KeyCode::Esc => {
+            app.dhcp_ui.dhcp_editor = None;
+            app.screen = Screen::DhcpInterfaceList;
+        }
         KeyCode::Up => {
             editor.field = previous_dhcp_field(editor.field);
             editor.reset_cursor();

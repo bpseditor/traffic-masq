@@ -415,3 +415,39 @@ async fn global_runtime_fence_ignores_only_interface_scoped_stops() {
     assert!(state.check_global_runtime(root.path()).is_err());
     assert!(state.check_runtime(root.path(), Some("wlan0")).is_err());
 }
+
+#[tokio::test]
+async fn final_attempt_is_durable_and_an_explicit_retry_can_resume() {
+    let (_directory, path) = journal().await;
+    let state = RecoveryState::default();
+    assert!(state
+        .run_attempt::<(), _>(&path, true, true, async { panic!("missing record") })
+        .await
+        .is_err());
+    state
+        .run::<(), _>(&path, false, async {
+            Err(failure(FailureKind::Transient, "unavailable"))
+        })
+        .await
+        .unwrap_err();
+    assert!(!state.final_pass_stopped(&path).await.unwrap());
+    state
+        .run_attempt::<(), _>(&path, true, true, async {
+            Err(failure(FailureKind::Transient, "still unavailable"))
+        })
+        .await
+        .unwrap_err();
+    let reopened = RecoveryState::default();
+    assert!(reopened.final_pass_stopped(&path).await.unwrap());
+    assert!(reopened.stopped(&path));
+    assert!(reopened
+        .run::<(), _>(&path, false, async { panic!("automatic retry") })
+        .await
+        .is_err());
+    reopened
+        .run(&path, true, async { reopened.retire(&path).await })
+        .await
+        .unwrap();
+    assert!(!path.exists());
+    assert!(!control_path(&path).exists());
+}

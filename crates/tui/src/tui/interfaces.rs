@@ -107,6 +107,10 @@ impl InterfaceEditor {
         }
     }
 
+    fn can_use_dhcp_client(&self) -> bool {
+        self.role == InterfaceRole::Input && self.managed && self.cidr.trim().is_empty()
+    }
+
     fn dirty(&self) -> bool {
         self.dhcp_client_enabled != self.original_dhcp_client_enabled
             || self.randomize_mac != self.original_randomize_mac
@@ -211,12 +215,7 @@ impl InterfaceEditor {
             );
         }
         Ok(InterfaceEditRequest {
-            dhcp_client_enabled: Some(
-                self.dhcp_client_enabled
-                    && self.role == InterfaceRole::Input
-                    && self.managed
-                    && self.cidr.trim().is_empty(),
-            ),
+            dhcp_client_enabled: Some(self.dhcp_client_enabled && self.can_use_dhcp_client()),
             wifi_concurrent: self.wifi_concurrent,
             randomize_mac: self.randomize_mac && self.managed,
             mac_address,
@@ -279,191 +278,195 @@ pub(crate) fn render_interface_inventory(
     dhcp: bool,
 ) {
     if let Some(entries) = &app.dashboard.inventory {
-        let block = panel(if dhcp {
-            "DHCP servers | Enter: configure"
+        use ratatui::widgets::{Cell, Row, Table};
+        use traffic_masq_protocol::InterfacePresence;
+        let selected = app.interface_ui.selected_inventory_interface;
+        let details = if area.height >= 10 && !entries.is_empty() {
+            5
         } else {
-            "Interfaces | Enter: edit"
-        });
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-        let name_width = entries
-            .iter()
-            .map(|entry| entry.name.chars().count() + if entry.suppressed { 12 } else { 0 })
-            .max()
-            .unwrap_or(16)
-            .max(16);
-        let header = format!(
-            "  {:<name_width$} {:<8} {:<6} {:<20} IPv4",
-            "Interface",
-            "Device",
-            "Link",
-            if dhcp { "DHCP server" } else { "Management" }
-        );
-        frame.render_widget(
-            Paragraph::new(header).style(
-                Style::default()
-                    .fg(theme::MUTED)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Rect {
-                height: inner.height.min(1),
-                ..inner
-            },
-        );
+            0
+        };
+        let [list, info] =
+            Layout::vertical([Constraint::Min(3), Constraint::Length(details)]).areas(area);
+        let title = if dhcp { "DHCP servers" } else { "Interfaces" };
+        let block = panel(&format!(
+            "{title}   {}/{}",
+            (selected + 1).min(entries.len()),
+            entries.len()
+        ));
+        let inner = block.inner(list);
         let rows = Rect {
             y: inner.y.saturating_add(1),
             height: inner.height.saturating_sub(1),
             ..inner
         };
+        let visible = usize::from(rows.height);
+        let offset = (selected + 1).saturating_sub(visible);
         app.ui.list_area = Some(rows);
-        app.ui.list_row_height = 2;
+        app.ui.list_row_height = 1;
         app.ui.list_count = entries.len();
-        let offset = app
-            .interface_ui
-            .selected_inventory_interface
-            .saturating_sub((rows.height as usize / 2).saturating_sub(1));
         app.ui.list_scroll_offset = offset;
-        let lines: Vec<Line> = entries
+        let header = Row::new([
+            "  Interface",
+            "Link",
+            "Role",
+            "IPv4",
+            if dhcp { "DHCP server" } else { "Management" },
+        ])
+        .style(
+            Style::default()
+                .fg(theme::MUTED)
+                .add_modifier(Modifier::BOLD),
+        );
+        let data = entries
             .iter()
             .enumerate()
             .skip(offset)
-            .take(rows.height as usize / 2)
-            .flat_map(|(index, entry)| {
-                let marker = if index == app.interface_ui.selected_inventory_interface {
-                    "▶"
-                } else {
-                    " "
-                };
-                let presence = match entry.presence {
-                    traffic_masq_protocol::InterfacePresence::Present => "present",
-                    traffic_masq_protocol::InterfacePresence::Missing => "missing",
-                    traffic_masq_protocol::InterfacePresence::Unknown => "unknown",
-                };
-                let link = if entry.observation_stale {
-                    "stale"
-                } else if presence == "present" {
-                    match entry.observed.as_ref() {
-                        Some(status) if status.interface.is_up => "up",
+            .take(visible)
+            .map(|(index, entry)| {
+                let config = entry.configured.as_ref();
+                let status = entry.observed.as_ref();
+                let link = match entry.presence {
+                    InterfacePresence::Missing => "missing",
+                    InterfacePresence::Unknown => "unknown",
+                    _ if entry.observation_stale => "stale",
+                    _ => match status {
+                        Some(s) if s.interface.is_up => "up",
                         Some(_) => "down",
                         None => "?",
-                    }
+                    },
+                };
+                let role = if entry.name == "lo" {
+                    "Loopback"
+                } else if config.is_some_and(|c| c.wifi_concurrent) {
+                    "In + Out"
+                } else if let Some(c) = config.filter(|c| c.role != InterfaceRole::None) {
+                    role_label(c.role, false)
+                } else if status.is_some_and(|s| s.has_default_route) {
+                    "Default"
                 } else {
                     "—"
                 };
-                let configured = entry
-                    .configured
-                    .as_ref()
-                    .and_then(|config| config.ipv4)
-                    .map(|ip| format!(" saved:{ip}"))
-                    .unwrap_or_default();
-                let addresses = entry
-                    .observed
-                    .as_ref()
-                    .map(|status| {
-                        status
-                            .ipv4_addresses
-                            .iter()
-                            .map(|address| format!("{}/{}", address.address, address.prefix_len))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    })
-                    .unwrap_or_default();
-                let style = if index == app.interface_ui.selected_inventory_interface {
-                    Style::default()
-                        .fg(theme::ACCENT)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default()
-                };
-                let presence_color = match presence {
-                    "present" => theme::MUTED,
-                    "missing" | "unknown" => theme::WARN,
-                    _ => theme::MUTED,
-                };
-                let mut spans = vec![
-                    Span::styled(
-                        format!(
-                            "{marker} {:<name_width$} ",
-                            if entry.suppressed {
-                                format!("{} [forgotten]", entry.name)
-                            } else {
-                                entry.name.clone()
-                            }
-                        ),
-                        style,
-                    ),
-                    Span::styled(
-                        format!("{presence:<8} "),
-                        Style::default().fg(presence_color),
-                    ),
-                    Span::styled(
-                        format!("{link:<6} "),
-                        Style::default().fg(super::interface_status::link_color(link)),
-                    ),
-                ];
-                if !dhcp {
-                    let (owner, color) =
-                        if entry.presence == traffic_masq_protocol::InterfacePresence::Unknown {
-                            ("unknown", theme::WARN)
-                        } else if entry
-                            .configured
-                            .as_ref()
-                            .is_some_and(|config| config.managed)
-                        {
-                            if presence == "missing" {
-                                ("saved: traffic-masq", theme::WARN)
-                            } else {
-                                ("traffic-masq", theme::GOOD)
-                            }
-                        } else {
-                            ("unmanaged", theme::MUTED)
-                        };
-                    spans.push(Span::styled(
-                        format!("{owner:<20} "),
-                        Style::default().fg(color),
-                    ));
-                }
-                if dhcp {
-                    let active = app
-                        .dhcp_ui
-                        .dhcp_interfaces
-                        .iter()
-                        .any(|name| name == &entry.name);
-                    let saved = entry
-                        .configured
-                        .as_ref()
-                        .is_some_and(|config| config.dhcp.is_some());
-                    let (label, color) = if active {
+                let address = status
+                    .and_then(|s| s.ipv4_addresses.first())
+                    .map(|a| format!("{}/{}", a.address, a.prefix_len))
+                    .or_else(|| config.and_then(|c| c.ipv4).map(|ip| format!("{ip}*")))
+                    .unwrap_or_else(|| "—".into());
+                let (label, color) = if dhcp {
+                    if app.dhcp_ui.dhcp_interfaces.contains(&entry.name) {
                         ("active", theme::GOOD)
-                    } else if saved {
+                    } else if config.is_some_and(|c| c.dhcp.is_some()) {
                         ("configured", theme::WARN)
                     } else {
                         ("disabled", theme::MUTED)
-                    };
-                    spans.push(Span::styled(
-                        format!("{label:<20} "),
-                        Style::default().fg(color),
-                    ));
+                    }
+                } else if entry.suppressed {
+                    ("forgotten", theme::WARN)
+                } else if entry.presence == InterfacePresence::Unknown {
+                    ("unknown", theme::WARN)
+                } else if config.is_some_and(|c| c.managed) {
+                    if entry.presence == InterfacePresence::Missing {
+                        ("saved", theme::WARN)
+                    } else {
+                        ("traffic-masq", theme::GOOD)
+                    }
+                } else {
+                    ("unmanaged", theme::MUTED)
+                };
+                let state = super::interface_status::state_label(app, &entry.name);
+                let (label, color) = match state {
+                    "rollback required" | "recovery required" | "commit indeterminate" => {
+                        ("recovery", theme::BAD)
+                    }
+                    "awaiting confirmation" => ("pending", theme::WARN),
+                    _ => (label, color),
+                };
+                let marker = if index == selected { "▶" } else { " " };
+                let row = Row::new([
+                    Cell::from(format!("{marker} {}", entry.name)),
+                    Cell::from(link)
+                        .style(Style::default().fg(super::interface_status::link_color(link))),
+                    Cell::from(role),
+                    Cell::from(address),
+                    Cell::from(label).style(Style::default().fg(color)),
+                ]);
+                if index == selected {
+                    row.style(super::layout::selected_row())
+                } else {
+                    row
                 }
-                spans.push(Span::raw(format!("{addresses}{configured}")));
-                let mut detail = super::interface_status::summary_line(app, &entry.name);
-                detail.spans.insert(0, Span::raw("  "));
-                if let Some(relation) = super::interface_status::relationship(app, &entry.name) {
-                    detail.spans.insert(
-                        1,
-                        Span::styled(format!("{relation} · "), Style::default().fg(theme::ACCENT)),
-                    );
+            });
+        frame.render_widget(
+            Table::new(
+                data,
+                [
+                    Constraint::Length(18),
+                    Constraint::Length(9),
+                    Constraint::Length(11),
+                    Constraint::Length(20),
+                    Constraint::Min(12),
+                ],
+            )
+            .header(header)
+            .block(block),
+            list,
+        );
+        if entries.is_empty() {
+            frame.render_widget(Paragraph::new("  No interfaces detected"), rows);
+        }
+        if let Some(entry) = entries.get(selected).filter(|_| details > 0) {
+            let name = &entry.name;
+            let forgotten = if entry.suppressed { " [forgotten]" } else { "" };
+            let action = if dhcp {
+                "configure DHCP"
+            } else {
+                "edit interface"
+            };
+            let mut lines = vec![super::interface_status::summary_line(app, name)];
+            let config = entry.configured.as_ref();
+            let addresses = entry
+                .observed
+                .iter()
+                .flat_map(|s| &s.ipv4_addresses)
+                .map(|a| format!("{}/{}", a.address, a.prefix_len))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let saved = config
+                .and_then(|c| c.ipv4)
+                .map(|ip| format!("    * Saved: {ip}"))
+                .unwrap_or_default();
+            lines.push(Line::from(format!(
+                "IPv4: {}{saved}",
+                if addresses.is_empty() {
+                    "—"
+                } else {
+                    &addresses
                 }
-                if let Some(config) = &entry.configured {
-                    detail.spans.push(Span::raw(format!(
-                        " · Router role: {}",
-                        role_label(config.role, config.wifi_concurrent)
-                    )));
-                }
-                [Line::from(spans), detail]
-            })
-            .collect();
-        frame.render_widget(Paragraph::new(lines), rows);
+            )));
+            let detail = if let Some(pool) = config.and_then(|c| c.dhcp.as_ref()).filter(|_| dhcp) {
+                format!(
+                    "Pool: {} – {}    Router: {}",
+                    pool.pool_start, pool.pool_end, pool.router
+                )
+            } else if let Some(relation) = super::interface_status::relationship(app, name) {
+                relation
+            } else if entry.observed.as_ref().is_some_and(|s| s.has_default_route) {
+                "Default route · Check management access before changing this port.".into()
+            } else if dhcp && !config.is_some_and(|c| c.managed && c.role == InterfaceRole::Output)
+            {
+                "DHCP needs a managed Output interface with a local IPv4 subnet.".into()
+            } else {
+                format!(
+                    "Router role: {}",
+                    config.map_or("None", |c| role_label(c.role, c.wifi_concurrent))
+                )
+            };
+            lines.push(Line::from(detail));
+            frame.render_widget(
+                Paragraph::new(lines).block(panel(&format!("{name}{forgotten}   Enter: {action}"))),
+                info,
+            );
+        }
         return;
     }
     let block = panel("Interfaces | [ext] external, [?] ownership unknown");
@@ -546,7 +549,7 @@ pub(super) fn confirmation(app: &TuiApp) -> Option<super::confirmation::Dialog> 
     if editor.exit_requested {
         return Some(super::confirmation::Dialog {
             title: "Leave interface editor?", action: "Keep draft", secondary: Some("Discard edits"),
-            lines: vec![format!("Interface: {}", editor.interface), "Keep draft to resume it in this session; no network changes are applied. Discard removes the unsaved edits. Cancel continues editing.".into()],
+            lines: vec![format!("Interface: {}", editor.interface), "Keep draft lets you resume in this session without applying changes. Esc or D discards edits. C continues editing.".into()],
         });
     }
     let forget = editor.intent_confirmation?;
@@ -687,10 +690,13 @@ pub(crate) fn render_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mu
     ));
     let dhcp_client_row = lines.len();
     lines.push(row(
-        &format!(
-            "[{}] Enable DHCP client (Input, managed, no static IPv4)",
-            if editor.dhcp_client_enabled { "x" } else { " " }
-        ),
+        if !editor.can_use_dhcp_client() {
+            "DHCP client: off (requires managed Input without static IPv4)"
+        } else if editor.dhcp_client_enabled {
+            "[x] Enable DHCP client"
+        } else {
+            "[ ] Enable DHCP client"
+        },
         InterfaceEditorField::DhcpClient,
     ));
     if editor.wifi_concurrent {
@@ -823,14 +829,21 @@ pub(crate) fn render_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mu
             (RESET_LABEL, InterfaceEditorField::Reset, RESET_BUTTON_SLOT),
         ]);
     }
-    for (index, (label, field, slot)) in actions.into_iter().enumerate() {
-        let rect = Rect::new(chunks[2].x, chunks[2].y + index as u16, chunks[2].width, 1)
-            .intersection(chunks[2]);
-        if !rect.is_empty() {
-            frame.render_widget(Paragraph::new(row(label, field)), rect);
-            app.ui.buttons.push((rect, slot));
-        }
-    }
+    let selected = actions
+        .iter()
+        .find(|(_, field, _)| editor.field == *field)
+        .map(|(_, _, slot)| *slot);
+    let bar = super::layout::ActionBar::mapped(
+        chunks[2].width,
+        actions.iter().map(|(label, _, slot)| (*slot, *label)),
+    );
+    bar.render(
+        frame,
+        chunks[2],
+        &mut app.ui,
+        selected,
+        &[FORGET_BUTTON_SLOT, RESET_BUTTON_SLOT],
+    );
     // Keep both a selected input and its validation message in the viewport.
     let offset = super::layout::focused_lines_offset(&lines, chunks[0].height.saturating_sub(1));
     for (index, slot) in [
@@ -937,11 +950,7 @@ pub(crate) fn render_preview(frame: &mut ratatui::Frame<'_>, area: Rect, app: &m
     if let Some(editor) = &app.interface_ui.editor {
         lines.push(Line::from(format!(
             "DHCP client: {}",
-            if editor.dhcp_client_enabled
-                && editor.role == InterfaceRole::Input
-                && editor.managed
-                && editor.cidr.trim().is_empty()
-            {
+            if editor.dhcp_client_enabled && editor.can_use_dhcp_client() {
                 "enabled"
             } else {
                 "disabled"
@@ -998,6 +1007,9 @@ pub(crate) fn render_preview(frame: &mut ratatui::Frame<'_>, area: Rect, app: &m
                 editor.original_managed, editor.managed
             )),
         );
+    }
+    if app.guide.quick_role.is_some() {
+        lines.insert(0,Line::from("Prepare the Wi-Fi adapter. Confirm this role to continue to network name and password."));
     }
     let block = panel("Interface · Review changes");
     let inner = block.inner(area);
@@ -1107,6 +1119,16 @@ pub(crate) fn render_pending(frame: &mut ratatui::Frame<'_>, area: Rect, app: &m
         ),
     ];
 
+    if app
+        .guide
+        .quick_pending
+        .as_ref()
+        .is_some_and(|(id, _, _)| id == &change.token)
+    {
+        lines.push(Line::from(
+            "Join the new Wi-Fi and check your IP. Internet sharing comes next.",
+        ));
+    }
     if let Some(progress) = &change.recovery_progress {
         lines.push(Line::from(format!(
             "Cause: {:?}; attempts {}/{}; automatic recovery {}",
@@ -1165,6 +1187,13 @@ pub(crate) fn render_pending(frame: &mut ratatui::Frame<'_>, area: Rect, app: &m
                     1,
                 ),
                 *action as usize,
+            ));
+        }
+        if change.can_rollback() {
+            buttons.push(Line::from("  [Force cancel] (c)"));
+            app.ui.buttons.push((
+                Rect::new(chunks[1].x, chunks[1].y + 2, 16, 1).intersection(chunks[1]),
+                3,
             ));
         }
         frame.render_widget(Paragraph::new(buttons), chunks[1]);
@@ -1250,7 +1279,7 @@ pub(crate) fn render_pending(frame: &mut ratatui::Frame<'_>, area: Rect, app: &m
                     .add_modifier(Modifier::BOLD),
             ),
             Line::styled(
-                "Commit only after verifying connectivity",
+                "r: cancel changes now   Verify connectivity before committing",
                 Style::default().fg(theme::MUTED),
             ),
         ]),
@@ -1343,6 +1372,10 @@ fn initial_randomize_mac(
 }
 
 pub(crate) async fn open_editor(app: &mut TuiApp, client: &ApiClient) {
+    app.interface_ui.editor_origin = match app.screen {
+        Screen::DhcpInterfaceList | Screen::DhcpClient => Some(app.screen),
+        _ => None,
+    };
     let Some(name) = selected_interface_name(app) else {
         return;
     };
@@ -1655,7 +1688,7 @@ pub(crate) async fn handle_editor_key(app: &mut TuiApp, key: KeyCode, client: &A
         .and_then(|editor| super::interface_status::relationship(app, &editor.interface))
         .is_some_and(|relation| relation.starts_with("Wi-Fi AP of "));
     let Some(editor) = app.interface_ui.editor.as_mut() else {
-        app.screen = Screen::InterfaceList;
+        app.screen = app.interface_ui.editor_return_screen();
         return;
     };
 
@@ -1664,7 +1697,7 @@ pub(crate) async fn handle_editor_key(app: &mut TuiApp, key: KeyCode, client: &A
             KeyCode::Esc => editor.exit_requested = false,
             KeyCode::Delete => {
                 app.interface_ui.editor = None;
-                app.screen = Screen::InterfaceList;
+                app.screen = app.interface_ui.editor_return_screen();
             }
             KeyCode::Enter => {
                 let mut draft = app.interface_ui.editor.take().unwrap();
@@ -1672,7 +1705,7 @@ pub(crate) async fn handle_editor_key(app: &mut TuiApp, key: KeyCode, client: &A
                 app.interface_ui
                     .interface_drafts
                     .insert(draft.interface.clone(), draft);
-                app.screen = Screen::InterfaceList;
+                app.screen = app.interface_ui.editor_return_screen();
                 app.push_message(
                     LogLevel::Info,
                     "Draft kept for this session; reopen the interface to resume",
@@ -1719,7 +1752,7 @@ pub(crate) async fn handle_editor_key(app: &mut TuiApp, key: KeyCode, client: &A
                         format!("Saved configuration updated for {interface}")
                     },
                 );
-                app.screen = Screen::InterfaceList;
+                app.screen = app.interface_ui.editor_return_screen();
             }
             Ok(Response::Error { message }) => app.push_message(LogLevel::Error, message),
             result => app.push_message(
@@ -1749,7 +1782,7 @@ pub(crate) async fn handle_editor_key(app: &mut TuiApp, key: KeyCode, client: &A
         KeyCode::Esc if editor.dirty() => editor.exit_requested = true,
         KeyCode::Esc => {
             app.interface_ui.editor = None;
-            app.screen = Screen::InterfaceList;
+            app.screen = app.interface_ui.editor_return_screen();
         }
         KeyCode::Up | KeyCode::Char('k')
             if !matches!(
@@ -1816,7 +1849,14 @@ pub(crate) async fn handle_editor_key(app: &mut TuiApp, key: KeyCode, client: &A
                 }
             }
             InterfaceEditorField::DhcpClient => {
-                editor.dhcp_client_enabled = !editor.dhcp_client_enabled;
+                if editor.can_use_dhcp_client() {
+                    editor.dhcp_client_enabled = !editor.dhcp_client_enabled;
+                } else {
+                    app.push_message(
+                        LogLevel::Warn,
+                        "DHCP client requires a managed Input with no static IPv4 address.",
+                    );
+                }
             }
             InterfaceEditorField::Role => editor.cycle_role(),
             InterfaceEditorField::Managed => {
@@ -1963,7 +2003,7 @@ pub(crate) async fn submit_dry_run(app: &mut TuiApp, client: &ApiClient) {
         return;
     };
     // Preview is read-only. The separate Apply action confirms these risks.
-    editor.allow_management_change = true;
+    editor.allow_management_change = app.guide.quick_role.is_none();
     let interface = editor.interface.clone();
     let edit = match editor.edit_request() {
         Ok(edit) => edit,
@@ -2025,7 +2065,7 @@ pub(crate) async fn submit_dry_run(app: &mut TuiApp, client: &ApiClient) {
                     LogLevel::Info,
                     format!("Saved immediately for {interface}; applies on device return. No automatic rollback."),
                 );
-                app.screen = Screen::InterfaceList;
+                app.screen = app.interface_ui.editor_return_screen();
             }
             Ok(Response::Error { message }) => app.push_message(LogLevel::Error, message),
             result => app.push_message(LogLevel::Error, format!("Save failed: {result:?}")),
@@ -2054,7 +2094,10 @@ pub(crate) async fn submit_dry_run(app: &mut TuiApp, client: &ApiClient) {
 pub(crate) async fn handle_preview_key(app: &mut TuiApp, key: KeyCode, client: &ApiClient) {
     const PAGE: usize = 10;
     match key {
-        KeyCode::Esc => app.screen = Screen::InterfaceEditor,
+        KeyCode::Esc => {
+            app.guide.quick_role = None;
+            app.screen = Screen::InterfaceEditor;
+        }
         KeyCode::Up | KeyCode::Char('k') => {
             app.interface_ui.preview_scroll = app.interface_ui.preview_scroll.saturating_sub(1);
         }
@@ -2092,7 +2135,7 @@ pub(crate) async fn handle_preview_key(app: &mut TuiApp, key: KeyCode, client: &
 
 async fn apply_preview(app: &mut TuiApp, client: &ApiClient) {
     let Some(editor) = &app.interface_ui.editor else {
-        app.screen = Screen::InterfaceList;
+        app.screen = app.interface_ui.editor_return_screen();
         return;
     };
     let edit = match editor.edit_request() {
@@ -2111,9 +2154,15 @@ async fn apply_preview(app: &mut TuiApp, client: &ApiClient) {
         .await
     {
         Ok(Response::NetworkChangePending { change }) => {
+            app.guide.role_token = app
+                .guide
+                .quick_role
+                .take()
+                .filter(|name| name == &change.interface)
+                .map(|_| change.token.clone());
             app.confirmation.pending_focus = 0;
             app.confirmation.pending = Some(change);
-            app.confirmation.pending_return_screen = Screen::InterfaceList;
+            app.confirmation.pending_return_screen = app.interface_ui.editor_return_screen();
             app.screen = Screen::PendingChange;
         }
         Ok(Response::Error { message }) => app.push_message(LogLevel::Error, message),
@@ -2152,20 +2201,27 @@ pub(crate) async fn handle_pending_key(app: &mut TuiApp, key: KeyCode, client: &
     }
     match key {
         KeyCode::Enter => match actions[index] {
-            PendingAction::Confirm => finish_pending(app, client, true).await,
-            PendingAction::Rollback => finish_pending(app, client, false).await,
+            PendingAction::Confirm => finish_pending(app, client, true, false).await,
+            PendingAction::Rollback => finish_pending(app, client, false, false).await,
             PendingAction::Back => app.screen = app.confirmation.pending_return_screen,
         },
         KeyCode::Esc => app.screen = app.confirmation.pending_return_screen,
         KeyCode::Char('b') => {
             app.screen = app.confirmation.pending_return_screen;
         }
-        KeyCode::Char('r') if change.can_rollback() => finish_pending(app, client, false).await,
+        KeyCode::Char('r') if change.can_rollback() => {
+            finish_pending(app, client, false, false).await
+        }
         _ => {}
     }
 }
 
-async fn finish_pending(app: &mut TuiApp, client: &ApiClient, commit: bool) {
+pub(super) async fn finish_pending(
+    app: &mut TuiApp,
+    client: &ApiClient,
+    commit: bool,
+    final_pass: bool,
+) {
     let Some(change) = &app.confirmation.pending else {
         app.screen = app.confirmation.pending_return_screen;
         return;
@@ -2177,13 +2233,41 @@ async fn finish_pending(app: &mut TuiApp, client: &ApiClient, commit: bool) {
         return;
     }
     let token = change.token.clone();
-    let request = if commit {
+    if commit
+        && app
+            .guide
+            .quick_pending
+            .as_ref()
+            .is_some_and(|(id, _, _)| id == &token)
+    {
+        let radio = change.interface.clone();
+        super::wifi::load_wifi_data(app, client).await;
+        if app.wifi.error.is_some()
+            || !app.wifi.rows.iter().any(|row| {
+                row.interface == radio
+                    && row.ap.as_ref().is_some_and(|ap| {
+                        ap.hostapd_state == traffic_masq_protocol::HostapdStateView::Enabled
+                    })
+            })
+        {
+            app.push_message(
+                LogLevel::Warn,
+                "Wi-Fi is not ready. Retry before timeout or roll back and check the channel.",
+            );
+            return;
+        }
+    }
+    let request = if final_pass {
+        Request::ForceCancelNetworkChange {
+            token: token.clone(),
+        }
+    } else if commit {
         Request::CommitNetworkChange {
-            token: change.token.clone(),
+            token: token.clone(),
         }
     } else {
         Request::RollbackNetworkChange {
-            token: change.token.clone(),
+            token: token.clone(),
         }
     };
 
@@ -2197,8 +2281,22 @@ async fn finish_pending(app: &mut TuiApp, client: &ApiClient, commit: bool) {
             app.interface_ui.preview = None;
             app.interface_ui.editor = None;
             app.screen = app.confirmation.pending_return_screen;
+            if app.guide.role_token.take().as_ref() == Some(&token) {
+                app.screen = Screen::Wifi;
+                super::wifi::load_wifi_data(app, client).await;
+                super::wifi::quick::start(app, client).await;
+            } else if let Some((_, radio, input)) = app
+                .guide
+                .quick_pending
+                .take()
+                .filter(|(id, _, _)| id == &token)
+            {
+                super::forwarding::quick_sharing(app, client, radio, input).await;
+            }
         }
         Ok(Response::NetworkChangeRolledBack { .. }) if !commit => {
+            app.guide.role_token = None;
+            app.guide.quick_pending = None;
             app.push_message(LogLevel::Info, "Network change rolled back");
             app.dashboard
                 .pending_network_changes

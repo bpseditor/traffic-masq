@@ -1648,3 +1648,40 @@ async fn escape_leaves_pending_without_changing_transaction() {
         }
     }
 }
+
+#[tokio::test]
+async fn quick_discard_only_applies_to_unsaved_editor_changes() {
+    let client = ApiClient::new("/must-not-connect.sock");
+    for discard in [KeyCode::Esc, KeyCode::Char('d')] {
+        let mut editor = default_route_editor(false);
+        editor.cidr = "192.0.2.99/24".into();
+        editor.intent_confirmation = Some(true);
+        let mut app = TuiApp {
+            screen: Screen::InterfaceEditor,
+            ..Default::default()
+        };
+        app.interface_ui.editor = Some(editor);
+        app.ui.input_enabled = true;
+        super::super::handle_key(&mut app, KeyCode::Esc, &client, false).await;
+        assert!(app
+            .interface_ui
+            .editor
+            .as_ref()
+            .unwrap()
+            .intent_confirmation
+            .is_none());
+        for key in [KeyCode::Esc, KeyCode::Char('c'), KeyCode::Esc, discard] {
+            super::super::handle_key(&mut app, key, &client, false).await;
+            if key == KeyCode::Char('c') {
+                assert!(confirmation(&app).is_none());
+                assert_eq!(
+                    app.interface_ui.editor.as_ref().unwrap().cidr,
+                    "192.0.2.99/24"
+                );
+            }
+        }
+        assert_eq!(app.screen, Screen::InterfaceList);
+        assert!(app.interface_ui.editor.is_none());
+        assert!(app.interface_ui.interface_drafts.is_empty());
+    }
+}

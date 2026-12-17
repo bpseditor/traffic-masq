@@ -276,7 +276,9 @@ impl ConvergenceLog {
 }
 
 fn log_router_dataplane_convergence_error(error: &anyhow::Error) {
-    if let Some(missing) = missing_router_dataplane_interface(error) {
+    if let Some(reason) = error.downcast_ref::<crate::firewall::sharing::SharingUnavailable>() {
+        tracing::warn!(%reason, "sharing repair deferred until the link or route returns");
+    } else if let Some(missing) = missing_router_dataplane_interface(error) {
         tracing::warn!(
             interface = %missing.interface,
             role = %missing.role,

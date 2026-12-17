@@ -112,6 +112,12 @@ identify scopes within a context, rather than identifying a daemon implicitly.
 New contexts do not inherit volatile fences even when paths are identical;
 persisted journals and recovery control records still survive a restart.
 
+When both coordinators have stopped, interface convergence waits for the
+router. The router coordinator can admit an explicit restore first after
+checking its [recovery scope](change-safety.md#multiple-stopped-journals).
+It leaves every independent interface record in place. Each later restore
+still needs its own token. Overlapping records are never merged.
+
 Address writers in the daemon explicitly share the context's per-interface
 mutation locks, including embedded DHCP callbacks. Standalone constructors use
 independent state; callers composing a runtime must pass its shared context and
@@ -407,8 +413,9 @@ potentially obsolete in-memory revision. Interface pending responses expose
 `last_error`. Confirmation is available only in `awaiting_commit`; rollback is
 blocked in `commit_indeterminate`. In `recovery_required`, bounded automatic
 recovery has stopped; inspect optional `recovery_progress` and explicitly retry
-rollback. Device events do not resume a stopped cycle. Startup rechecks interface
-journals in a fresh bounded cycle; router recovery requires explicit retry. See
+rollback. Device events do not resume a stopped cycle. Startup rechecks ordinary
+interface journals in a fresh bounded cycle. Stopped router recovery and
+failed final cancellations require explicit recovery. See
 [bounded automatic recovery](recovery.md#bounded-automatic-recovery).
 
 Confirmation timers schedule rollback after the configured interval; they do

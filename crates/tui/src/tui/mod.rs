@@ -50,6 +50,7 @@ mod router_settings;
 mod router_topology;
 mod session;
 mod settings;
+mod setup;
 mod state;
 #[cfg(test)]
 mod test_api;
@@ -274,6 +275,7 @@ struct ViewIdentity {
 }
 
 struct TuiApp {
+    guide: setup::Guide,
     screen: Screen,
     connected_endpoint: Option<String>,
     last_drawn_view: Option<ViewIdentity>,
@@ -306,6 +308,7 @@ struct TuiApp {
 impl Default for TuiApp {
     fn default() -> Self {
         Self {
+            guide: setup::Guide::default(),
             screen: Screen::Dashboard,
             connected_endpoint: None,
             last_drawn_view: None,
@@ -426,7 +429,32 @@ pub async fn run_tui(socket_path: PathBuf, direct: bool) -> Result<()> {
     run_tui_with_client(ApiClient::new(socket_path), direct).await
 }
 
+fn prompt_initial_password(
+    mut read: impl FnMut(&str) -> io::Result<String>,
+) -> Result<Zeroizing<String>> {
+    use traffic_masq_protocol::MINIMUM_PASSWORD_CHARACTERS;
+    let label = format!(
+        "New device password (at least {MINIMUM_PASSWORD_CHARACTERS} characters, blank to cancel): "
+    );
+    loop {
+        let password = Zeroizing::new(read(&label)?);
+        if password.is_empty() {
+            anyhow::bail!("Password setup cancelled.");
+        }
+        if password.chars().count() < MINIMUM_PASSWORD_CHARACTERS {
+            eprintln!("Password too short. Try again.");
+            continue;
+        }
+        let repeated = Zeroizing::new(read("Repeat device password: ")?);
+        if password == repeated {
+            return Ok(password);
+        }
+        eprintln!("Passwords do not match. Try again.");
+    }
+}
+
 pub async fn run_tui_with_client(client: ApiClient, direct: bool) -> Result<()> {
+    let mut first_setup = false;
     if direct && client.socket_path().is_none() {
         anyhow::bail!("direct mode cannot use an HTTPS server");
     }
@@ -434,7 +462,11 @@ pub async fn run_tui_with_client(client: ApiClient, direct: bool) -> Result<()> 
         client
             .request(&Request::Ping)
             .await
-            .context("traffic-masqd is unavailable")?;
+            .context(if client.socket_path().is_some() {
+                "Cannot reach the local daemon. Check traffic-masqd status and socket access. For read-only inspection, run traffic-masq --direct."
+            } else {
+                "traffic-masqd is unavailable"
+            })?;
         if client.auth_initialized().await? {
             match session::SessionStore::for_client(&client) {
                 Ok(store) => {
@@ -454,23 +486,12 @@ pub async fn run_tui_with_client(client: ApiClient, direct: bool) -> Result<()> 
                 );
             }
             if !nix::unistd::Uid::effective().is_root() {
-                anyhow::bail!("Initial password setup requires root. Run sudo traffic-masqd auth set-password while the daemon is stopped, then restart it and run this TUI as your authorized user.");
+                anyhow::bail!("First-time setup requires root. Leave the daemon running and open the local client with sudo traffic-masq. If you specified --socket, use the same path. After setup, sign in as your regular user.");
             }
-            println!(
-                "First-time setup: run this TUI as root to initialize the shared device password."
-            );
-            let mut password = Zeroizing::new(rpassword::prompt_password("New device password: ")?);
-            let mut repeated =
-                Zeroizing::new(rpassword::prompt_password("Repeat device password: ")?);
-            if password != repeated {
-                password.zeroize();
-                repeated.zeroize();
-                anyhow::bail!("passwords do not match");
-            }
-            let initialize_result = client.initialize(&password).await;
-            password.zeroize();
-            repeated.zeroize();
-            initialize_result?;
+            println!("First-time setup. Create a shared device password for traffic-masq.");
+            let password = prompt_initial_password(|label| rpassword::prompt_password(label))?;
+            client.initialize(&password).await?;
+            first_setup = true;
         }
         if client.is_authenticated().await {
             if let Err(error) = session::remember(&client).await {
@@ -494,7 +515,7 @@ pub async fn run_tui_with_client(client: ApiClient, direct: bool) -> Result<()> 
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
-    let result = run_loop(&mut terminal, &client, direct).await;
+    let result = run_loop(&mut terminal, &client, direct, first_setup).await;
 
     drop(terminal_guard);
 
@@ -520,6 +541,7 @@ async fn run_loop(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     client: &ApiClient,
     direct: bool,
+    first_setup: bool,
 ) -> Result<()> {
     let direct_network = if direct {
         RtnetlinkNetworkProvider::connect().ok()
@@ -540,6 +562,7 @@ async fn run_loop(
             }
         }
     }
+    app.guide.open = first_setup;
     let mut has_authenticated = client.is_authenticated().await;
     let mut last_refresh: Option<Instant> = None;
     let mut queued_input: Option<Event> = None;
@@ -630,6 +653,9 @@ async fn run_loop(
                         pending_transactions::refresh(&mut app, client).await;
                     }
                     normalize_selection(&mut app);
+                    if !direct && app.screen == Screen::Dashboard {
+                        dashboard::refresh_sharing(&mut app, client).await;
+                    }
                     refresh_pending_screen(&mut app);
                     dashboard::record_traffic_samples(&mut app);
 
@@ -710,6 +736,8 @@ async fn run_loop(
             if let Some(input) = input {
                 let snapshot = draw_app(terminal, &mut app, direct)?.buffer.clone();
                 let deadline = pending_deadline(&app);
+                let had_pending_change =
+                    app.confirmation.pending.is_some() || app.router_ui.router_pending.is_some();
                 let action_client = client.cancellable();
                 let action = async {
                     match input {
@@ -752,6 +780,14 @@ async fn run_loop(
                 .is_some()
                 {
                     app.should_quit = true;
+                }
+                // A commit or rollback can change port ownership and running DHCP
+                // servers. Refresh before the next shortcut uses the old snapshot.
+                if had_pending_change
+                    && app.confirmation.pending.is_none()
+                    && app.router_ui.router_pending.is_none()
+                {
+                    last_refresh = None;
                 }
                 draw_app(terminal, &mut app, direct)?;
             }
@@ -933,6 +969,33 @@ fn render_operation_snapshot(
     (!cancellable).then_some(banner.intersection(area))
 }
 
+fn render_sign_in(
+    frame: &mut ratatui::Frame<'_>,
+    endpoint: &str,
+    message: &str,
+    password_length: usize,
+    cursor: usize,
+) {
+    let mut field = vec![Span::raw("Device password: ")];
+    field.extend(input::render_masked_with_cursor(
+        password_length,
+        cursor,
+        true,
+        '*',
+        Style::default(),
+    ));
+    let mut lines = vec![Line::from(format!("Server: {endpoint}"))];
+    lines.extend(message.lines().map(Line::from));
+    lines.push(Line::from(field));
+    lines.push(Line::from("Enter: sign in   Esc: exit"));
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(ratatui::widgets::Wrap { trim: true })
+            .block(layout::panel("traffic-masq · Sign in")),
+        frame.area(),
+    );
+}
+
 /// Run the authentication flow after session loss and restore access to protected screens.
 async fn reauthenticate(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
@@ -943,33 +1006,21 @@ async fn reauthenticate(
     terminal.clear()?;
     let mut password = zeroize::Zeroizing::new(String::new());
     let mut cursor = 0;
+    let endpoint = client.endpoint_label();
     let mut message = if initial {
-        "Enter device password; Enter: sign in; Esc: exit."
+        String::new()
     } else {
-        "Session expired or revoked. Enter device password; Esc: exit. Drafts are preserved; rollback deadlines continue."
-    }.to_string();
+        "Session expired or revoked. Drafts are preserved. Rollback deadlines continue.".to_owned()
+    };
     loop {
         let snapshot = terminal
             .draw(|frame| {
-                let mut spans = vec![Span::styled(
-                    format!(
-                        "Server: {}\n{message}\n\nDevice password: ",
-                        client.endpoint_label()
-                    ),
-                    Style::default(),
-                )];
-                spans.extend(input::render_masked_with_cursor(
+                render_sign_in(
+                    frame,
+                    &endpoint,
+                    &message,
                     input::grapheme_count(password.as_str()),
                     cursor,
-                    true,
-                    '*',
-                    Style::default(),
-                ));
-                frame.render_widget(
-                    Paragraph::new(Line::from(spans))
-                        .wrap(ratatui::widgets::Wrap { trim: true })
-                        .block(layout::panel("traffic-masq · Sign in")),
-                    frame.area(),
                 );
             })?
             .buffer
@@ -1010,7 +1061,7 @@ async fn reauthenticate(
                         }
                         match result.context("authentication operation did not finish")? {
                             Ok(_) => return Ok(true),
-                            Err(error) => message = format!("{error}. Try again; Esc: exit."),
+                            Err(error) => message = format!("{error}. Try again."),
                         }
                     }
                     other => {
@@ -1142,6 +1193,20 @@ async fn handle_mouse(app: &mut TuiApp, mouse: MouseEvent, client: &ApiClient, d
         return;
     }
     let point = (mouse.column, mouse.row);
+    if app.guide.open {
+        setup::mouse(app, mouse, client).await;
+        return;
+    }
+    if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
+        && app
+            .ui
+            .setup_button
+            .is_some_and(|rect| layout::point_in_rect(point, rect))
+        && setup::available(app, direct)
+    {
+        app.guide.open = true;
+        return;
+    }
     if confirmation::current(app).is_some() {
         match mouse.kind {
             MouseEventKind::ScrollUp => {
@@ -1165,21 +1230,15 @@ async fn handle_mouse(app: &mut TuiApp, mouse: MouseEvent, client: &ApiClient, d
                 .content_area
                 .is_some_and(|area| layout::point_in_rect(point, area))
         {
-            if let Some(key) = app
+            if let Some(&(_, slot)) = app
                 .ui
                 .buttons
                 .iter()
                 .find(|(rect, _)| layout::point_in_rect(point, *rect))
-                .and_then(|(_, slot)| confirmation::key_for_slot(*slot))
             {
-                app.confirmation.confirmation_focus = if key == KeyCode::Delete {
-                    2
-                } else if key == KeyCode::Esc {
-                    1
-                } else {
-                    0
-                };
-                handle_key(app, key, client, direct).await;
+                // Clicks activate a specific button, independent of keyboard shortcuts.
+                app.confirmation.confirmation_focus = slot;
+                handle_key(app, KeyCode::Enter, client, direct).await;
             }
         }
         return;
@@ -1283,6 +1342,7 @@ async fn handle_mouse(app: &mut TuiApp, mouse: MouseEvent, client: &ApiClient, d
             {
                 focus_action_slot(app, slot);
                 let key = match (app.screen, slot) {
+                    (Screen::RouterPending | Screen::PendingChange, 3) => KeyCode::Char('c'),
                     (Screen::Preview | Screen::RouterPlan, 1) => KeyCode::Esc,
                     (Screen::RouterPending, 1)
                         if app
@@ -1537,6 +1597,12 @@ async fn handle_key_event(app: &mut TuiApp, key: KeyEvent, client: &ApiClient, d
         app.should_quit = true;
         return;
     }
+    if app.guide.open && !key.modifiers.is_empty() && key.modifiers != KeyModifiers::SHIFT {
+        return;
+    }
+    if app.confirmation.force_cancel.is_some() && key.modifiers.contains(KeyModifiers::CONTROL) {
+        return;
+    }
     if key.modifiers == KeyModifiers::CONTROL && app.ui.input_enabled {
         match key.code {
             KeyCode::Char('k') => app.help_open = !app.help_open,
@@ -1584,6 +1650,25 @@ fn render(frame: &mut ratatui::Frame<'_>, app: &mut TuiApp, direct: bool) {
     let area = frame.area();
     frame.render_widget(ratatui::widgets::Clear, area);
     app.ui = UiLayout::default();
+    if app.confirmation.force_cancel.is_some() {
+        if area.width < MIN_TERMINAL_WIDTH || area.height < MIN_TERMINAL_HEIGHT {
+            frame.render_widget(Paragraph::new("Resize to confirm. Esc: back"), area);
+            return;
+        }
+        app.ui.input_enabled = true;
+        app.ui.content_area = Some(area);
+        confirmation::current(app)
+            .expect("force cancel dialog")
+            .render_with_back(
+                frame,
+                area,
+                &mut app.ui,
+                app.confirmation.confirmation_focus,
+                app.confirmation.confirmation_scroll,
+                "Back",
+            );
+        return;
+    }
     if area.width < MIN_TERMINAL_WIDTH || area.height < MIN_TERMINAL_HEIGHT {
         let recovery_hint = app.confirmation.pending.as_ref().filter(|change| !change.can_commit()).map(|change| {
             if change.can_rollback() { "Rollback recovery required. Enter: retry rollback. Esc: back. Q: exit." }
@@ -1600,11 +1685,12 @@ fn render(frame: &mut ratatui::Frame<'_>, app: &mut TuiApp, direct: bool) {
             return;
         }
         if let Some(deadline) = pending_deadline(app) {
-            let rollback_hint = if app.screen == Screen::PendingChange {
-                "\nr: rollback"
-            } else {
-                ""
-            };
+            let rollback_hint =
+                if matches!(app.screen, Screen::PendingChange | Screen::RouterPending) {
+                    "\nr: rollback"
+                } else {
+                    ""
+                };
             frame.render_widget(
                 Paragraph::new(format!(
                     "Rollback in {}s\nEnter: commit{rollback_hint}\nEsc: back\nQ: exit (timer continues)",
@@ -1617,7 +1703,8 @@ fn render(frame: &mut ratatui::Frame<'_>, app: &mut TuiApp, direct: bool) {
             return;
         }
         frame.render_widget(
-            Paragraph::new("Terminal too small — resize to at least 80x24. Q: exit. Pending changes keep their original rollback deadlines.")
+            Paragraph::new("Resize to at least 80x24. Q: exit.")
+                .wrap(ratatui::widgets::Wrap { trim: true })
                 .alignment(Alignment::Center)
                 .style(Style::default().fg(theme::WARN)),
             area,
@@ -1625,6 +1712,13 @@ fn render(frame: &mut ratatui::Frame<'_>, app: &mut TuiApp, direct: bool) {
         return;
     }
     app.ui.input_enabled = true;
+    if app.guide.open {
+        if setup::available(app, direct) {
+            setup::render(frame, app);
+            return;
+        }
+        app.guide.open = false;
+    }
     if app.help_open {
         let mut lines = vec![
             Line::from("Ctrl+P/Ctrl+N: previous/next section | Ctrl+C: quit"),
@@ -1775,10 +1869,17 @@ fn focus_action_slot(app: &mut TuiApp, slot: usize) {
 
 async fn handle_key(app: &mut TuiApp, key: KeyCode, client: &ApiClient, direct: bool) {
     if !app.ui.input_enabled {
+        if app.confirmation.force_cancel.is_some() {
+            if key == KeyCode::Esc {
+                app.confirmation.force_cancel = None;
+            }
+            return;
+        }
         if !direct
             && (app.confirmation.pending.is_some() || app.router_ui.router_pending.is_some())
             && (matches!(key, KeyCode::Enter | KeyCode::Esc)
-                || (app.screen == Screen::PendingChange && key == KeyCode::Char('r')))
+                || (matches!(app.screen, Screen::PendingChange | Screen::RouterPending)
+                    && key == KeyCode::Char('r')))
         {
             app.confirmation.pending_focus = 0;
             match app.screen {
@@ -1841,8 +1942,18 @@ async fn handle_key(app: &mut TuiApp, key: KeyCode, client: &ApiClient, direct: 
         return;
     }
 
+    if app.guide.open {
+        setup::key(app, key, client).await;
+        return;
+    }
+    if matches!(key, KeyCode::Char('g') | KeyCode::F(2)) && setup::available(app, direct) {
+        app.guide.open = true;
+        return;
+    }
+
     let key = if let Some(dialog) = confirmation::current(app) {
         let count = if dialog.secondary.is_some() { 3 } else { 2 };
+        let discard = confirmation::discard_key(app.screen, &dialog);
         match key {
             KeyCode::PageUp => {
                 app.confirmation.confirmation_scroll =
@@ -1877,7 +1988,12 @@ async fn handle_key(app: &mut TuiApp, key: KeyCode, client: &ApiClient, direct: 
             }
             KeyCode::Enter => confirmation::key_for_slot(app.confirmation.confirmation_focus)
                 .unwrap_or(KeyCode::Esc),
-            KeyCode::Esc => KeyCode::Esc,
+            KeyCode::Esc => discard.unwrap_or(KeyCode::Esc),
+            KeyCode::Char('d' | 'D') => match discard {
+                Some(key) => key,
+                None => return,
+            },
+            KeyCode::Char('c' | 'C') if discard.is_some() => KeyCode::Esc,
             KeyCode::Delete if dialog.secondary.is_some() => KeyCode::Delete,
             _ => return,
         }
@@ -1886,6 +2002,31 @@ async fn handle_key(app: &mut TuiApp, key: KeyCode, client: &ApiClient, direct: 
         app.confirmation.confirmation_scroll = 0;
         key
     };
+
+    if let Some(target) = app.confirmation.force_cancel.take() {
+        app.confirmation.confirmation_focus = 0;
+        app.confirmation.confirmation_scroll = 0;
+        if !direct && key == KeyCode::Enter {
+            if confirmation::recovery_target(app).as_ref() != Some(&target) {
+                app.push_message(
+                    LogLevel::Warn,
+                    "Recovery changed. Reopen pending transactions.",
+                );
+            } else if app.screen == Screen::RouterPending {
+                router::finish_router_pending(app, client, false, true).await;
+            } else {
+                interfaces::finish_pending(app, client, false, true).await;
+            }
+        }
+        return;
+    }
+    if !direct && key == KeyCode::Char('c') {
+        if let Some(target) = confirmation::recovery_target(app) {
+            app.confirmation.force_cancel = Some(target);
+            app.confirmation.confirmation_focus = 1;
+            return;
+        }
+    }
 
     // Forms and simple lists share forward/backward focus navigation. Screens
     // with separate panes handle Tab themselves so it skips the whole list.
@@ -2127,10 +2268,15 @@ async fn load_daemon_dashboard(client: &ApiClient) -> DashboardData {
                 .filter_map(|entry| entry.observed.clone())
                 .collect();
             for entry in &interfaces {
-                if let Some(config) = &entry.configured {
-                    data.managed.insert(entry.name.clone(), config.managed);
-                    data.roles.insert(entry.name.clone(), config.role);
-                }
+                // A complete inventory explicitly reports unconfigured ports.
+                // Don't retain ownership or a role after the user removes it.
+                let config = entry.configured.as_ref();
+                data.managed
+                    .insert(entry.name.clone(), config.is_some_and(|c| c.managed));
+                data.roles.insert(
+                    entry.name.clone(),
+                    config.map_or(traffic_masq_protocol::InterfaceRole::None, |c| c.role),
+                );
             }
             data.base_config = base_config;
             data.inventory = Some(interfaces);

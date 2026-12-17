@@ -1143,6 +1143,7 @@ fn formats_structured_router_recovery_notice() {
     };
 
     let lines = recovery_notice_text(&notice, Some(2));
+    assert!(lines[1].contains("dhcp restart failed"));
     assert!(lines.iter().any(|line| line.contains("TM-REC-207")));
     assert!(lines
         .iter()
@@ -1778,4 +1779,54 @@ async fn vpn_confirmation_returns_to_policy_without_discarding_a_router_draft() 
     assert!(app.router_ui.router_pending.is_none());
     assert!(app.router.staged);
     assert_eq!(app.router.proposed_router_config, draft);
+}
+
+#[tokio::test]
+async fn router_confirmation_describes_escape_and_rollback_separately() {
+    let mut app = TuiApp {
+        screen: Screen::RouterPending,
+        ..Default::default()
+    };
+    app.router_ui.router_pending_return_screen = Screen::Router;
+    app.router_ui.router_pending = Some(RouterPendingView {
+        token: "test".into(),
+        expires_at_unix: Some(current_unix_time() + 60),
+        rollback_failure: None,
+        recovery: None,
+        scroll: 0,
+        max_scroll: 0,
+    });
+    let client = ApiClient::new("/unused");
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+    term.draw(|frame| crate::tui::render(frame, &mut app, false))
+        .unwrap();
+    let text: String = term
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|c| c.symbol())
+        .collect();
+    assert!(text.contains("[Roll back now] (Enter)"));
+    assert!(text.contains("Esc: leave timer running"));
+    handle_router_pending_key(&mut app, KeyCode::Esc, &client).await;
+    assert_eq!(app.screen, Screen::Router);
+    assert!(app.router_ui.router_pending.is_some());
+    assert!(text.contains("r: cancel changes now"));
+    for (width, height) in [(80, 24), (40, 10)] {
+        app.screen = Screen::RouterPending;
+        let mock = crate::tui::test_api::mock(vec![Response::Error {
+            message: "unavailable".into(),
+        }])
+        .await;
+        let mut term =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+        term.draw(|frame| crate::tui::render(frame, &mut app, false))
+            .unwrap();
+        crate::tui::handle_key(&mut app, KeyCode::Char('r'), &mock.client, false).await;
+        let calls = mock.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].body["type"], "router_rollback");
+        assert!(app.router_ui.router_pending.is_some());
+    }
 }

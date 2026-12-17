@@ -118,13 +118,28 @@ pub(crate) fn render_wifi_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app
         )));
     }
     let settings = ap_settings(editor);
+    let quick = editor.quick_uplink.as_deref();
+    if let Some(input) = quick {
+        lines[0] = Line::from(format!(
+            "1/2   {input} → {}   WPA2   DHCP on {}",
+            editor.interface, editor.subnet
+        ));
+    }
     let values = [
         (
             WifiField::ProfileId,
             "Profile ID",
             editor.profile_id.clone(),
         ),
-        (WifiField::Ssid, "SSID", editor.ssid.clone()),
+        (
+            WifiField::Ssid,
+            if quick.is_some() {
+                "Network name"
+            } else {
+                "SSID"
+            },
+            editor.ssid.clone(),
+        ),
         (
             WifiField::Security,
             "Security",
@@ -132,12 +147,20 @@ pub(crate) fn render_wifi_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app
         ),
         (
             WifiField::Passphrase,
-            "Passphrase",
+            if quick.is_some() {
+                "Password"
+            } else {
+                "Passphrase"
+            },
             masked(&editor.passphrase, editor.existing),
         ),
         (
             WifiField::CountryCode,
-            "Country",
+            if quick.is_some() {
+                "Country code"
+            } else {
+                "Country"
+            },
             editor.country_code.clone(),
         ),
         (WifiField::Band, "Band", settings.band.to_string()),
@@ -209,11 +232,16 @@ pub(crate) fn render_wifi_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app
         ),
     ];
     let fields = editor.fields();
+    let mut action = None;
     for (field, label, value) in values {
         if !fields.contains(&field) {
             continue;
         }
         let active = editor.field == field;
+        if matches!(field, WifiField::Apply | WifiField::SaveProfile) {
+            action = Some((value, active));
+            continue;
+        }
         let style = selected_style(active);
         let prefix = format!("{}{label:<14}", if active { "▶ " } else { "  " });
         let mut spans = vec![Span::styled(prefix, style)];
@@ -253,24 +281,27 @@ pub(crate) fn render_wifi_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app
     ));
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    let inner = if let Some((label, active)) = action {
+        let bar = layout::ActionBar::new(inner.width, [label.as_str()]);
+        let [body, controls] = bar.split(inner);
+        bar.render(frame, controls, &mut app.ui, active.then_some(0), &[]);
+        body
+    } else {
+        inner
+    };
     let body_height = inner.height.saturating_sub(3);
-    let offset = layout::focused_lines_offset(&lines, body_height);
-    if let Some(index) = fields
-        .iter()
-        .position(|field| matches!(field, WifiField::Apply | WifiField::SaveProfile))
-    {
-        if index >= offset && index < offset + body_height as usize {
-            app.ui.buttons.push((
-                Rect::new(inner.x, inner.y + (index - offset) as u16, inner.width, 1),
-                0,
-            ));
-        }
-    }
+    let offset = if matches!(editor.field, WifiField::Apply | WifiField::SaveProfile) {
+        lines.len().saturating_sub(body_height as usize)
+    } else {
+        layout::focused_lines_offset(&lines, body_height)
+    };
     frame.render_widget(
         Paragraph::new(lines.into_iter().skip(offset).collect::<Vec<_>>()),
         Rect::new(inner.x, inner.y, inner.width, body_height),
     );
-    let warning = if editor.configure_dhcp {
+    let warning = if quick.is_some() {
+        "Password: 8–63 printable ASCII characters. Country: two letters."
+    } else if editor.configure_dhcp {
         "DHCP: derive pool from LAN subnet; new servers use Settings DNS defaults."
     } else if editor.disable_dhcp {
         "DHCP: stop the server on this interface."
@@ -280,14 +311,20 @@ pub(crate) fn render_wifi_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app
     frame.render_widget(
         Paragraph::new(vec![
             Line::from(warning),
-            Line::from(if editor.profile_mode {
+            Line::from(if quick.is_some() {
+                "After Commit, review Internet sharing separately (step 2)."
+            } else if editor.profile_mode {
                 "Saving a profile does not change the running access point."
             } else if editor.offline_intent.is_some() {
                 "Save applies automatically when the interface returns."
             } else {
                 "Apply is tentative; confirm before the rollback timer expires."
             }),
-            Line::from("↑/↓: scroll fields | Enter/Space: choose | +/-: client limit"),
+            Line::from(if quick.is_some() {
+                "Enter: next   ↑/↓: move   F4: advanced settings   Esc: back"
+            } else {
+                "↑/↓: scroll fields | Enter/Space: choose | +/-: client limit"
+            }),
         ])
         .style(Style::default().fg(theme::WARN)),
         Rect::new(
@@ -363,6 +400,9 @@ pub(crate) async fn handle_wifi_editor_key(app: &mut TuiApp, key: KeyCode, clien
         return;
     }
     match key {
+        KeyCode::F(4) if editor.quick_uplink.is_some() => {
+            editor.quick_uplink = None;
+        }
         KeyCode::Esc if editor.dirty => editor.discard_requested = true,
         KeyCode::Esc => close_editor(app),
         KeyCode::Enter if editor.field == WifiField::SaveProfile && editor.profile_mode => {
@@ -455,6 +495,40 @@ pub(crate) async fn handle_wifi_editor_key(app: &mut TuiApp, key: KeyCode, clien
             editor.radio_settings = Some(settings);
         }
         KeyCode::Enter if editor.field == WifiField::Apply && !editor.profile_mode => {
+            if editor.quick_uplink.is_some() {
+                let invalid = if editor.ssid.trim().is_empty() || editor.ssid.len() > 32 {
+                    Some((WifiField::Ssid, "Enter a network name of 1–32 bytes."))
+                } else if !(8..=63).contains(&editor.passphrase.len())
+                    || !editor
+                        .passphrase
+                        .bytes()
+                        .all(|b| b.is_ascii_graphic() || b == b' ')
+                {
+                    Some((
+                        WifiField::Passphrase,
+                        "Use 8–63 printable ASCII characters for the password.",
+                    ))
+                } else if editor.country_code.trim().len() != 2
+                    || !editor
+                        .country_code
+                        .trim()
+                        .bytes()
+                        .all(|b| b.is_ascii_alphabetic())
+                {
+                    Some((
+                        WifiField::CountryCode,
+                        "Enter the two-letter country code where the radio operates.",
+                    ))
+                } else {
+                    None
+                };
+                if let Some((field, reason)) = invalid {
+                    editor.field = field;
+                    editor.reset_cursor();
+                    app.push_message(LogLevel::Warn, reason);
+                    return;
+                }
+            }
             editor.reviewing = true;
             app.interface_ui.preview_scroll = 0;
         }
@@ -641,6 +715,13 @@ async fn apply_ap_editor(app: &mut TuiApp, client: &ApiClient) {
                 LogLevel::Info,
                 "Access point change applied tentatively; confirm it before the rollback timer expires",
             );
+            app.guide.quick_pending = editor.quick_uplink.as_ref().map(|input| {
+                (
+                    change.token.clone(),
+                    editor.interface.clone(),
+                    input.clone(),
+                )
+            });
             app.confirmation.pending_focus = 0;
             app.confirmation.pending = Some(change);
             app.confirmation.pending_return_screen = Screen::Wifi;
@@ -749,7 +830,7 @@ pub(in crate::tui) fn discard_confirmation(
                     format!("Interface: {}", editor.interface)
                 },
                 "Keep draft retains edits and entered credentials in memory for this session. Discard removes them without changing the network.".into(),
-                "Cancel returns to editing.".into(),
+                "Esc or D discards edits. C continues editing.".into(),
             ],
         })
 }

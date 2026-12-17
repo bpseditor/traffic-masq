@@ -501,6 +501,12 @@ pub trait RouterSubsystems: Send + Sync {
     /// keeps no such record.
     async fn retain_router_interfaces(&self, _interfaces: &[String]) {}
 
+    /// Include owners used by cleanup even when an optional link is absent.
+    /// Providers without a complete inventory cannot claim isolation.
+    async fn recovery_owners(&self) -> Option<Vec<String>> {
+        None
+    }
+
     /// Capture recovery state for the subsystems affected by the desired router intent.
     async fn snapshot_for(&self, desired: &RouterDesired) -> Result<RouterSnapshot>;
 
@@ -740,9 +746,22 @@ impl RouterManager {
     /// rtnetlink event. Check health first so our own notifications do not
     /// trigger a write loop.
     pub async fn dataplane_needs_reconcile(&self, desired: &RouterDesired) -> bool {
-        self.subsystems.health_routes(desired).await.is_err()
+        self.check_dataplane_repair(desired).await.unwrap_or(true)
+    }
+
+    /// Check before journal registration. Earlier repair stages can restore
+    /// owned routes or tunnels, so only defer a standalone dataplane repair.
+    pub(crate) async fn check_dataplane_repair(&self, desired: &RouterDesired) -> Result<bool> {
+        if self.subsystems.health_routes(desired).await.is_err()
             || self.subsystems.health_vpn_chain(desired).await.is_err()
-            || self.subsystems.health_dataplane(desired).await.is_err()
+        {
+            return Ok(true);
+        }
+        match self.subsystems.health_dataplane(desired).await {
+            Ok(()) => Ok(false),
+            Err(error) if error.is::<crate::firewall::sharing::SharingUnavailable>() => Err(error),
+            Err(_) => Ok(true),
+        }
     }
 
     pub async fn cleanup_removed_dataplane(&self, desired: &RouterDesired) -> Result<()> {
@@ -781,6 +800,13 @@ impl RouterManager {
 
     pub async fn preflight(&self, desired: &RouterDesired) -> Result<()> {
         self.subsystems.preflight(desired).await
+    }
+
+    pub(super) async fn recovery_owners(&self) -> Result<Vec<String>> {
+        self.subsystems
+            .recovery_owners()
+            .await
+            .ok_or_else(|| anyhow::anyhow!("router ownership scope unavailable"))
     }
 
     pub async fn retain_router_interfaces(&self, interfaces: &[String]) {
@@ -980,12 +1006,25 @@ impl RouterManager {
 
     /// Preserve error types until the recovery policy has classified the failure.
     pub async fn rollback_to_classified(&self, snapshot: &RouterSnapshot) -> Result<()> {
-        let errors = self.rollback_stages_classified(snapshot, Stage::ALL).await;
+        let errors = self
+            .rollback_stages_classified(snapshot, Stage::ALL, None)
+            .await;
         crate::core::recovery_control::aggregate(errors, "router rollback was incomplete")
     }
 
+    /// Only a missing input to the final, derived routing refresh can be
+    /// deferred. The captured firewall, forwarding and routing must be restored.
+    pub(crate) async fn cancel_to_snapshot(&self, snapshot: &RouterSnapshot) -> Result<bool> {
+        let mut deferred = false;
+        let errors = self
+            .rollback_stages_classified(snapshot, Stage::ALL, Some(&mut deferred))
+            .await;
+        crate::core::recovery_control::aggregate(errors, "router cancellation incomplete")?;
+        Ok(deferred)
+    }
+
     async fn rollback_stages(&self, snapshot: &RouterSnapshot, stages: &[Stage]) -> Vec<String> {
-        self.rollback_stages_classified(snapshot, stages)
+        self.rollback_stages_classified(snapshot, stages, None)
             .await
             .into_iter()
             .map(|error| format!("{error:#}"))
@@ -996,6 +1035,7 @@ impl RouterManager {
         &self,
         snapshot: &RouterSnapshot,
         stages: &[Stage],
+        defer_refresh: Option<&mut bool>,
     ) -> Vec<anyhow::Error> {
         let mut rollback_failures = Vec::new();
         let mut deferred_dataplane_failure = None;
@@ -1068,7 +1108,16 @@ impl RouterManager {
                 .refresh_restored_dataplane(&snapshot.dataplane)
                 .await
             {
-                rollback_failures.push(error.context("refresh restored sharing routes"));
+                match defer_refresh {
+                    Some(deferred)
+                        if rollback_failures.is_empty()
+                            && error.is::<crate::firewall::sharing::SharingUnavailable>() =>
+                    {
+                        tracing::warn!(%error, "cancelled change restored snapshot; sharing refresh awaits connectivity");
+                        *deferred = true;
+                    }
+                    _ => rollback_failures.push(error.context("refresh restored sharing routes")),
+                }
             }
         }
         rollback_failures

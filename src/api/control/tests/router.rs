@@ -1252,3 +1252,101 @@ async fn reviewed_sharing_plan_rejects_changed_revision_or_observation_before_ap
         Response::RouterCommitted { .. }
     ));
 }
+
+#[tokio::test]
+async fn separate_recovery_restores_router_then_interfaces_without_merging_journals() {
+    for force in [false, true] {
+        let (service, directory) = router_enabled_service().await;
+        let root = directory.path();
+        let router = service.router.as_ref().unwrap();
+        let recovery = service.overrides.recovery();
+        let Response::RouterTransactionPending { token, .. } = service
+            .dispatch(Request::RouterApply {
+                proposal: router_proposal().into(),
+            })
+            .await
+        else {
+            panic!("router apply failed")
+        };
+        let store =
+            crate::state::private_store::PrivateJsonDirectory::open(root, "interface-transactions")
+                .unwrap();
+        let mut records = Vec::new();
+        for name in ["lan1", "lan2"] {
+            let path = store.directory().join(format!("{name}.json"));
+            let bytes = serde_json::to_vec(&serde_json::json!({
+                "version":3,"token":format!("retry-{name}"),
+                "snapshot":{"name":name,"was_up":false,"ipv4_addresses":[]}
+            }))
+            .unwrap();
+            store.write(name, &bytes).unwrap();
+            recovery
+                .stop(
+                    &path,
+                    crate::core::recovery_control::FailureKind::Transient,
+                    "unavailable",
+                )
+                .await
+                .unwrap();
+            recovery.block_interface(root, name, "startup recovery stopped".into());
+            records.push((name, path, bytes));
+        }
+        // Rehydrate from the real router journal. Automatic work cannot
+        // cross the interface stops, even when the names appear disjoint.
+        assert!(router.recover().await.is_err());
+        assert!(recovery.stopped(&root.join("router-transaction.json")));
+        assert!(matches!(
+            service
+                .dispatch(Request::RollbackNetworkChange {
+                    token: "retry-lan1".into()
+                })
+                .await,
+            Response::Error { .. }
+        ));
+        let result = if force {
+            service.dispatch(Request::ForceCancelRouter { token }).await
+        } else {
+            service.dispatch(Request::RouterRollback { token }).await
+        };
+        assert!(
+            matches!(
+                result,
+                Response::RouterRolledBack
+                    | Response::RouterCancelled {
+                        sharing_deferred: false
+                    }
+            ),
+            "{result:?}"
+        );
+        assert!(!root.join("router-transaction.json").exists());
+        assert!(recovery.check_scope(root, Some("lan3")).is_ok());
+        for (name, path, bytes) in records {
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            assert!(recovery.stopped(&path));
+            assert!(recovery.check_scope(root, Some(name)).is_err());
+            let response = service
+                .dispatch(Request::RollbackNetworkChange {
+                    token: format!("retry-{name}"),
+                })
+                .await;
+            assert!(
+                matches!(response, Response::NetworkChangeRolledBack { .. }),
+                "{response:?}"
+            );
+            assert!(!path.exists());
+        }
+        assert!(recovery.check_scope(root, None).is_ok());
+        let Response::RouterTransactionPending { token, .. } = service
+            .dispatch(Request::RouterApply {
+                proposal: router_proposal().into(),
+            })
+            .await
+        else {
+            panic!("router still blocked")
+        };
+        assert!(matches!(
+            service.dispatch(Request::RouterCommit { token }).await,
+            Response::RouterCommitted { .. }
+        ));
+    }
+}

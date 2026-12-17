@@ -661,6 +661,7 @@ async fn router_apply_current_plan(app: &mut TuiApp, client: &ApiClient) {
     match client.request(&Request::RouterApply { proposal }).await {
         Ok(Response::RouterTransactionPending { token, plan }) => {
             super::open_pending(app, token, Screen::Router, Some(plan));
+            app.push_message(LogLevel::Info, "Applied temporarily. Test connectivity before confirming. Esc leaves the timer running.");
         }
         Ok(Response::RouterError { detail }) => {
             app.push_message(LogLevel::Error, describe_router_error(&detail));

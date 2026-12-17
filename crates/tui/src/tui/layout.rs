@@ -4,6 +4,16 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
+mod actions;
+pub(crate) use actions::ActionBar;
+
+pub(crate) fn selected_row() -> Style {
+    Style::default()
+        .fg(theme::TEXT)
+        .bg(ratatui::style::Color::Rgb(25, 49, 66))
+        .add_modifier(Modifier::BOLD)
+}
+
 use super::theme;
 use super::{active_sections, section_of_app, Screen, Section, TuiApp};
 
@@ -75,6 +85,7 @@ pub(crate) fn focused_lines_offset(lines: &[Line<'_>], height: u16) -> usize {
 #[derive(Debug, Default, Clone)]
 pub(crate) struct UiLayout {
     pub(crate) input_enabled: bool,
+    pub(crate) setup_button: Option<Rect>,
     pub(crate) dialog_max_scroll: u16,
     pub(crate) content_area: Option<Rect>,
     pub(crate) tabs: Vec<(Rect, Section)>,
@@ -167,6 +178,16 @@ pub(crate) fn render_header(
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
+    if super::setup::available(app, direct) {
+        let label = " g Setup ";
+        let width = label.len() as u16;
+        let rect = Rect::new(area.right() - width - 2, area.y, width, 1);
+        frame.render_widget(
+            Paragraph::new(label).style(Style::default().fg(theme::ACCENT)),
+            rect,
+        );
+        app.ui.setup_button = Some(rect);
+    }
     let sections = active_sections(app.show_dhcp_client);
     let segments = Layout::default()
         .direction(Direction::Horizontal)
@@ -292,6 +313,13 @@ pub(crate) fn help_pairs(app: &TuiApp) -> Vec<(&'static str, &'static str)> {
             2 => dialog.secondary.unwrap_or("cancel"),
             _ => "cancel",
         };
+        if super::confirmation::discard_key(app.screen, &dialog).is_some() {
+            return vec![
+                ("Esc/D", "discard edits"),
+                ("C", "keep editing"),
+                ("Enter", action),
+            ];
+        }
         return vec![("Enter", action), ("Esc", "cancel"), ("PgUp/Dn", "details")];
     }
     if app.screen == Screen::PendingChange {
@@ -304,6 +332,7 @@ pub(crate) fn help_pairs(app: &TuiApp) -> Vec<(&'static str, &'static str)> {
                     ("Tab", "action"),
                     ("Enter", "activate"),
                     ("r", "retry rollback"),
+                    ("c", "force cancel"),
                     ("Esc/b", "back"),
                 ];
             }
@@ -318,11 +347,26 @@ pub(crate) fn help_pairs(app: &TuiApp) -> Vec<(&'static str, &'static str)> {
     {
         return vec![("↑/↓", "details"), ("PgUp/Dn", "page"), ("Esc", "back")];
     }
-    if app.screen == Screen::Router && app.router.topology.open {
+    if app.screen == Screen::Forwarding
+        && app
+            .router_ui
+            .forwarding
+            .as_ref()
+            .is_some_and(|e| e.editing_source())
+    {
+        vec![
+            ("←/→", "cursor"),
+            ("↑/↓", "field"),
+            ("Enter", "next"),
+            ("Esc", "cancel"),
+        ]
+    } else if app.screen == Screen::Router && app.router.topology.open {
         vec![("Arrows", "scroll"), ("PgUp/Dn", "page"), ("Esc/t", "back")]
     } else if app.screen == Screen::Router && app.router.pane == super::router::RouterPane::Sharing
     {
         vec![
+            ("a", "add"),
+            ("v", "review"),
             ("↑/↓", "connection"),
             ("Tab", "focus"),
             ("Enter", "activate"),
@@ -356,6 +400,7 @@ pub(crate) fn help_pairs(app: &TuiApp) -> Vec<(&'static str, &'static str)> {
             ("↑/↓", "details"),
             ("PgUp/Dn", "page"),
             ("Enter", "retry rollback"),
+            ("c", "force cancel"),
             ("Esc", "back"),
         ]
     } else if app.screen == Screen::Router && app.router.recovery_blocks_mutations() {
@@ -381,6 +426,9 @@ pub(crate) fn screen_help_pairs(screen: Screen) -> Vec<(&'static str, &'static s
         ],
         Screen::Dashboard => vec![
             ("p", "pending"),
+            ("i", "ports"),
+            ("d", "DHCP"),
+            ("s", "sharing"),
             ("1/2/Tab", "view"),
             ("PgUp/Dn", "stats scroll"),
             ("↑/↓", "interface"),
@@ -421,7 +469,16 @@ pub(crate) fn screen_help_pairs(screen: Screen) -> Vec<(&'static str, &'static s
             ("r", "refresh"),
             ("Esc", "profiles"),
         ],
-        Screen::InterfaceList | Screen::DhcpInterfaceList => vec![
+        Screen::DhcpInterfaceList => vec![
+            ("↑/↓", "move"),
+            ("Enter", "edit"),
+            ("l", "leases"),
+            ("s", "share"),
+            ("i", "port"),
+            ("←/→", "section"),
+            ("Esc", "back"),
+        ],
+        Screen::InterfaceList => vec![
             ("↑/↓", "move"),
             ("←/→", "section"),
             ("Enter", "select"),
@@ -506,7 +563,14 @@ pub(crate) fn screen_help_pairs(screen: Screen) -> Vec<(&'static str, &'static s
             ("Enter", "apply at end"),
             ("Esc", "back"),
         ],
-        Screen::Forwarding | Screen::PortForwarding => vec![
+        Screen::Forwarding => vec![
+            ("v", "review"),
+            ("↑/↓", "field"),
+            ("←/→", "choose"),
+            ("Enter", "activate"),
+            ("Esc", "cancel"),
+        ],
+        Screen::PortForwarding => vec![
             ("↑/↓", "field"),
             ("←/→", "choose"),
             ("Enter", "next/activate"),
@@ -579,31 +643,18 @@ pub(crate) fn render_change_review(
         Paragraph::new(lines).scroll(((*scroll).min(u16::MAX as usize) as u16, 0)),
         chunks[0],
     );
-    for (index, label) in [
-        if offline {
-            "[Save for device return]"
-        } else {
-            "[Apply temporarily]"
-        },
-        "[Back to editing]",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let rect = Rect::new(chunks[1].x, chunks[1].y + index as u16, chunks[1].width, 1)
-            .intersection(chunks[1]);
-        if !rect.is_empty() {
-            frame.render_widget(
-                Paragraph::new(field_row(
-                    label,
-                    cancel_selected == (index == 1),
-                    Style::default().fg(theme::ACCENT),
-                )),
-                rect,
-            );
-            ui.buttons.push((rect, index));
-        }
-    }
+    let apply = if offline {
+        "Save for device return"
+    } else {
+        "Apply temporarily"
+    };
+    ActionBar::new(chunks[1].width, [apply, "Back to editing"]).render(
+        frame,
+        chunks[1],
+        ui,
+        Some(usize::from(cancel_selected)),
+        &[],
+    );
 }
 
 pub(crate) fn wrap_lines(lines: Vec<Line<'static>>, width: u16) -> Vec<Line<'static>> {

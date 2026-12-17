@@ -5,13 +5,21 @@ pub(super) struct InterfaceUiState {
     pub(super) selected_interface: usize,
     pub(super) selected_inventory_interface: usize,
     pub(super) editor: Option<InterfaceEditor>,
+    pub(super) editor_origin: Option<Screen>,
     pub(super) interface_drafts: HashMap<String, InterfaceEditor>,
     pub(super) preview: Option<InterfaceChangePlanView>,
     pub(super) preview_scroll: usize,
     pub(super) preview_max_scroll: usize,
 }
 
+impl InterfaceUiState {
+    pub(super) fn editor_return_screen(&self) -> Screen {
+        self.editor_origin.unwrap_or(Screen::InterfaceList)
+    }
+}
+
 pub(super) struct ConfirmationState {
+    pub(super) force_cancel: Option<(Screen, String)>,
     pub(super) confirmation_focus: usize,
     pub(super) confirmation_scroll: u16,
     pub(super) pending: Option<PendingNetworkChange>,
@@ -27,6 +35,7 @@ impl Default for ConfirmationState {
             pending: None,
             pending_return_screen: Screen::Dashboard,
             pending_focus: 0,
+            force_cancel: None,
         }
     }
 }
@@ -34,6 +43,8 @@ impl Default for ConfirmationState {
 #[derive(Default)]
 pub(super) struct DhcpUiState {
     pub(super) dhcp_editor: Option<DhcpEditor>,
+    pub(super) server_original: [String; 5],
+    pub(super) server_exit_requested: bool,
     pub(super) dhcp_leases: Option<DhcpLeasesView>,
     pub(super) dhcp_clients: Vec<DhcpClientStatusView>,
     pub(super) dhcp_interfaces: Vec<String>,
@@ -100,6 +111,8 @@ pub(super) struct SettingsUiState {
 
 #[derive(Default)]
 pub(super) struct DashboardUiState {
+    pub(super) sharing_revision: Option<u64>,
+    pub(super) saved_rules: Option<Vec<traffic_masq_protocol::ForwardingConfigView>>,
     pub(super) dashboard_pane: dashboard::DashboardPane,
     pub(super) dashboard_statistics_index: usize,
     pub(super) traffic: HashMap<u32, dashboard::TrafficHistory>,
