@@ -575,6 +575,10 @@ pub trait RouterSubsystems: Send + Sync {
     ) -> Result<()>;
     /// Restore the captured owned dataplane; preserve foreign tables and rules.
     async fn rollback_dataplane(&self, snapshot: &RouterDataplaneSnapshot) -> Result<()>;
+    /// Observe prerequisites without modifying routes or runtime owners.
+    async fn check_restored_sharing(&self, _snapshot: &RouterDataplaneSnapshot) -> Result<()> {
+        Ok(())
+    }
     /// Finalize derived sharing gateways after interface and DHCP restoration.
     async fn refresh_restored_dataplane(&self, _snapshot: &RouterDataplaneSnapshot) -> Result<()> {
         Ok(())
@@ -1004,11 +1008,29 @@ impl RouterManager {
         self.rollback_stages(snapshot, Stage::ALL).await
     }
 
+    /// Only a still-missing WAN gateway can postpone the next full pass.
+    /// A changed or uncertain observation must go through normal restoration.
+    pub(crate) async fn probe_gateway(&self, snapshot: &RouterSnapshot) -> Result<()> {
+        if let Err(error) = self
+            .subsystems
+            .check_restored_sharing(&snapshot.dataplane)
+            .await
+        {
+            if missing_gateway(&error) {
+                return Err(error.context(super::recovery_control::WaitingForGateway));
+            }
+        }
+        Ok(())
+    }
+
     /// Preserve error types until the recovery policy has classified the failure.
     pub async fn rollback_to_classified(&self, snapshot: &RouterSnapshot) -> Result<()> {
-        let errors = self
+        let mut errors = self
             .rollback_stages_classified(snapshot, Stage::ALL, None)
             .await;
+        if errors.len() == 1 && errors[0].is::<super::recovery_control::WaitingForGateway>() {
+            return Err(errors.remove(0));
+        }
         crate::core::recovery_control::aggregate(errors, "router rollback was incomplete")
     }
 
@@ -1116,12 +1138,24 @@ impl RouterManager {
                         tracing::warn!(%error, "cancelled change restored snapshot; sharing refresh awaits connectivity");
                         *deferred = true;
                     }
+                    None if rollback_failures.is_empty() && missing_gateway(&error) => {
+                        rollback_failures
+                            .push(error.context(super::recovery_control::WaitingForGateway));
+                    }
                     _ => rollback_failures.push(error.context("refresh restored sharing routes")),
                 }
             }
         }
         rollback_failures
     }
+}
+
+fn missing_gateway(error: &anyhow::Error) -> bool {
+    use crate::firewall::sharing::SharingUnavailable;
+    matches!(
+        error.downcast_ref::<SharingUnavailable>(),
+        Some(SharingUnavailable::DefaultRoute(_))
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

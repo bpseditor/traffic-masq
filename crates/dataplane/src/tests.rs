@@ -2168,6 +2168,29 @@ async fn sharing_removal_is_stable_and_partial_failure_can_restore_saved_routing
 }
 
 #[tokio::test]
+async fn losing_the_gateway_during_apply_is_not_a_deferrable_precondition() {
+    let network = Arc::new(FakeNetworkProvider::all_up());
+    let backend = Arc::new(sharing::Backend::new(network.clone(), Default::default()));
+    network.pause_next_route.store(true, Ordering::SeqCst);
+    let worker = tokio::spawn({
+        let backend = backend.clone();
+        async move { backend.apply(&desired()).await }
+    });
+    network.route_entered.notified().await;
+    network
+        .routes
+        .lock()
+        .unwrap()
+        .retain(|route| route.table != 254 || route.destination.prefix_len() != 0);
+    network.route_release.notify_one();
+    let error = worker.await.unwrap().unwrap_err();
+    assert!(!error.is::<sharing::SharingUnavailable>());
+    assert!(format!("{error:#}").contains("verification failed after routing changes"));
+    let retry = backend.apply(&desired()).await.unwrap_err();
+    assert!(retry.is::<sharing::SharingUnavailable>());
+}
+
+#[tokio::test]
 async fn cancelled_sharing_worker_retains_reservation_until_rollback_can_run() {
     let network = Arc::new(FakeNetworkProvider::all_up());
     let backend = Arc::new(sharing::Backend::new(network.clone(), Default::default()));
@@ -2237,6 +2260,20 @@ async fn restored_sharing_refreshes_a_fresh_dhcp_gateway_after_runtime_restorati
         .iter()
         .filter(|r| r.protocol == 203 && r.destination.prefix_len() == 0)
         .all(|r| r.gateway == Some("198.51.100.254".parse().unwrap())));
+
+    let manager = RouterDataplaneManager::new(provider);
+    network
+        .routes
+        .lock()
+        .unwrap()
+        .retain(|route| route.table != 254 || route.destination.prefix_len() != 0);
+    let before = sharing::observe(&network).await.unwrap();
+    let error = manager.check_restored_sharing(&snapshot).await.unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<sharing::SharingUnavailable>(),
+        Some(sharing::SharingUnavailable::DefaultRoute(_))
+    ));
+    assert_eq!(sharing::observe(&network).await.unwrap(), before);
 }
 
 #[tokio::test]

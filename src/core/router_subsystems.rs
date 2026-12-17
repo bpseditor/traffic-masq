@@ -991,6 +991,10 @@ where
         }
     }
 
+    async fn check_restored_sharing(&self, snapshot: &RouterDataplaneSnapshot) -> Result<()> {
+        self.dataplane.check_restored_sharing(snapshot).await
+    }
+
     async fn refresh_restored_dataplane(&self, snapshot: &RouterDataplaneSnapshot) -> Result<()> {
         self.dataplane.refresh_restored_sharing(snapshot).await
     }

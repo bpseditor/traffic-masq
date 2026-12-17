@@ -1145,49 +1145,57 @@ impl RouterTransactionCoordinator {
         final_pass: bool,
     ) -> Result<bool> {
         self.recovery()
-            .run_attempt(&self.inner.journal, manual, final_pass, async {
-                // Startup and timers never infer permission from a second journal.
-                if !manual {
-                    self.recovery()
-                        .check_rollback_scope(
-                            self.inner.journal.parent().expect("state directory"),
-                            None,
-                            &self.inner.journal,
-                        )
-                        .map_err(|error| {
-                            recovery_control::failure(
-                                recovery_control::FailureKind::Conflict,
-                                format!("{error:#}"),
+            .run_with_gateway_probe(
+                &self.inner.journal,
+                manual,
+                final_pass,
+                |probe_gateway| async move {
+                    // Startup and timers never infer permission from a second journal.
+                    if !manual {
+                        self.recovery()
+                            .check_rollback_scope(
+                                self.inner.journal.parent().expect("state directory"),
+                                None,
+                                &self.inner.journal,
                             )
-                        })?;
-                }
-                if let Some(desired) = recovery_desired {
-                    self.inner
-                        .manager
-                        .prepare_recovery(desired)
+                            .map_err(|error| {
+                                recovery_control::failure(
+                                    recovery_control::FailureKind::Conflict,
+                                    format!("{error:#}"),
+                                )
+                            })?;
+                    }
+                    if probe_gateway {
+                        self.inner.manager.probe_gateway(snapshot).await?;
+                    }
+                    if let Some(desired) = recovery_desired {
+                        self.inner
+                            .manager
+                            .prepare_recovery(desired)
+                            .await
+                            .context("failed to reconstruct partially-applied router state")?;
+                    }
+                    let secrets = self.provisioning_secrets();
+                    // Do not start runtime consumers until their credentials are restored.
+                    let restored = secrets
+                        .restore(Some(token))
                         .await
-                        .context("failed to reconstruct partially-applied router state")?;
-                }
-                let secrets = self.provisioning_secrets();
-                // Do not start runtime consumers until their credentials are restored.
-                let restored = secrets
-                    .restore(Some(token))
-                    .await
-                    .context("failed to restore provisioning secrets")?;
-                let deferred = if final_pass {
-                    self.inner.manager.cancel_to_snapshot(snapshot).await?
-                } else {
-                    self.inner.manager.rollback_to_classified(snapshot).await?;
-                    false
-                };
-                if restored {
-                    secrets.finish(Some(token)).await?;
-                }
-                self.retain_committed_router_interfaces_for_recovery()
-                    .await?;
-                self.clear_journal().await?;
-                Ok(deferred)
-            })
+                        .context("failed to restore provisioning secrets")?;
+                    let deferred = if final_pass {
+                        self.inner.manager.cancel_to_snapshot(snapshot).await?
+                    } else {
+                        self.inner.manager.rollback_to_classified(snapshot).await?;
+                        false
+                    };
+                    if restored {
+                        secrets.finish(Some(token)).await?;
+                    }
+                    self.retain_committed_router_interfaces_for_recovery()
+                        .await?;
+                    self.clear_journal().await?;
+                    Ok(deferred)
+                },
+            )
             .await
     }
 

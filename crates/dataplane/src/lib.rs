@@ -1106,6 +1106,14 @@ where
         self.provider.cleanup_removed(target).await
     }
 
+    /// Read-only derivation check. Drift still requires a full restore.
+    pub async fn check_restored_sharing(&self, snapshot: &RouterDataplaneSnapshot) -> Result<()> {
+        if let Some(desired) = &snapshot.owned {
+            self.provider.sharing_is_current(desired).await?;
+        }
+        Ok(())
+    }
+
     pub async fn refresh_restored_sharing(&self, snapshot: &RouterDataplaneSnapshot) -> Result<()> {
         self.provider.refresh_restored_sharing(snapshot).await
     }
