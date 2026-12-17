@@ -581,60 +581,80 @@ pub(super) async fn reconcile_network_runtime_once<
         }
         .boxed()
     };
+    type JobResult = (String, u64, Option<Result<()>>);
+    let mut finished = Vec::<JobResult>::new();
     loop {
         let version = desired.version();
-        // A rollback published while another radio starts must get its own
-        // worker immediately. Never cancel an in-flight process/kernel write.
-        if global_error.is_none() && observation_version != version {
-            match network.list_interfaces().await {
-                Ok(interfaces) => {
+        // Observation and interface jobs share the netlink request lock. A job
+        // can hold it across a socket read when another interface rolls back.
+        // Keep polling the jobs while refreshing, or the lock owner cannot run.
+        let mut target = None;
+        if global_error.is_none() {
+            let refresh = async {
+                if observation_version != version {
                     observed_interfaces = Arc::new(
-                        interfaces
+                        network
+                            .list_interfaces()
+                            .await?
                             .into_iter()
                             .map(|interface| (interface.name.clone(), interface))
                             .collect(),
                     );
                     observation_version = version;
                 }
-                Err(error) => global_error = Some(error),
+                desired.effective().await
+            };
+            tokio::pin!(refresh);
+            loop {
+                tokio::select! {
+                    biased;
+                    result = &mut refresh => {
+                        match result {
+                            Ok(config) => target = Some(config),
+                            Err(error) => global_error = Some(error),
+                        }
+                        break;
+                    }
+                    Some(done) = jobs.next(), if !jobs.is_empty() => finished.push(done),
+                }
             }
         }
-        if global_error.is_none() {
-            match desired.effective().await {
-                Ok(effective) => {
-                    for name in effective.network.interfaces.keys() {
-                        if !cleanup_failed.contains(name)
-                            && !running.contains(name)
-                            && completed.get(name) != Some(&version)
-                        {
-                            running.insert(name.clone());
-                            jobs.push(run(name.clone(), version, observed_interfaces.clone()));
-                        }
+
+        for (name, job_version, result) in finished.drain(..) {
+            running.remove(&name);
+            if let Some(result) = result {
+                completed.insert(name.clone(), job_version);
+                match result {
+                    Ok(()) => {
+                        failures.remove(&name);
+                    }
+                    Err(error) => {
+                        desired.record_failure_kind(pass_version, &name, &error);
+                        failures.insert(name, format!("{error:#}"));
                     }
                 }
-                // Keep polling all owned runtime writes before returning an
-                // error; dropping their futures can strand a process launch.
-                Err(error) => global_error = Some(error),
+            }
+        }
+        // On observation failure, drain all in-flight writes before returning.
+        if let Some(effective) = target {
+            if desired.version() != version {
+                continue;
+            }
+            for name in effective.network.interfaces.keys() {
+                if !cleanup_failed.contains(name)
+                    && !running.contains(name)
+                    && completed.get(name) != Some(&version)
+                {
+                    running.insert(name.clone());
+                    jobs.push(run(name.clone(), version, observed_interfaces.clone()));
+                }
             }
         }
         if jobs.is_empty() {
             break;
         }
         tokio::select! {
-            Some((name, version, result)) = jobs.next() => {
-                running.remove(&name);
-                if let Some(result) = result {
-                    completed.insert(name.clone(), version);
-                    match result {
-                        Ok(()) => { failures.remove(&name); }
-                        Err(error) => {
-                            desired.record_failure_kind(pass_version, &name, &error);
-                            failures.insert(name, format!("{error:#}"));
-                        }
-                    }
-                }
-                // Superseded work has no result: schedule its current intent.
-            }
+            Some(done) = jobs.next() => finished.push(done),
             _ = changes.changed() => {}
         }
     }

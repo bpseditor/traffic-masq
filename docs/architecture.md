@@ -242,6 +242,16 @@ lock listed:
 | Interface recovery sweep | Shared runtime reservation, credential reservation (write), nonblocking per-interface transaction lock, interface runtime lane, subsystem/address mutation locks as needed |
 | Direct control mutation | Control admission, exclusive runtime execution, subsystem locks as needed |
 
+The converger polls its interface futures on the same task as the scheduler.
+When intent changes, the scheduler refreshes link inventory and configuration
+while continuing to poll those futures. A worker can hold the netlink request
+lock until its next poll. Waiting for an inventory dump alone would prevent
+that worker from releasing the lock and keep all exclusive writers waiting.
+If observation fails, the scheduler drains outstanding work before returning
+the error. The regression test
+`intent_refresh_keeps_polling_the_worker_that_owns_the_netlink_lock`
+forces this ordering.
+
 The recovery sweep deliberately reverses the credential/lane order used by
 transactions. Its safety depends on these rules:
 
