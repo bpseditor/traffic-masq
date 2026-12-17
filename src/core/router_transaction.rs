@@ -601,7 +601,7 @@ impl RouterTransactionCoordinator {
                 return Err(CoordinatorConflict::RollbackRecoveryRequired.into())
             }
         }
-        if dataplane_only && !self.inner.manager.dataplane_needs_reconcile(&desired).await {
+        if dataplane_only && !self.inner.manager.check_dataplane_repair(&desired).await? {
             self.inner.manager.preflight(&desired).await?;
             let committed = self
                 .inner

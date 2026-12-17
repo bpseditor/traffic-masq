@@ -740,9 +740,22 @@ impl RouterManager {
     /// rtnetlink event. Check health first so our own notifications do not
     /// trigger a write loop.
     pub async fn dataplane_needs_reconcile(&self, desired: &RouterDesired) -> bool {
-        self.subsystems.health_routes(desired).await.is_err()
+        self.check_dataplane_repair(desired).await.unwrap_or(true)
+    }
+
+    /// Check before journal registration. Earlier repair stages can restore
+    /// owned routes or tunnels, so only defer a standalone dataplane repair.
+    pub(crate) async fn check_dataplane_repair(&self, desired: &RouterDesired) -> Result<bool> {
+        if self.subsystems.health_routes(desired).await.is_err()
             || self.subsystems.health_vpn_chain(desired).await.is_err()
-            || self.subsystems.health_dataplane(desired).await.is_err()
+        {
+            return Ok(true);
+        }
+        match self.subsystems.health_dataplane(desired).await {
+            Ok(()) => Ok(false),
+            Err(error) if error.is::<crate::firewall::sharing::SharingUnavailable>() => Err(error),
+            Err(_) => Ok(true),
+        }
     }
 
     pub async fn cleanup_removed_dataplane(&self, desired: &RouterDesired) -> Result<()> {
