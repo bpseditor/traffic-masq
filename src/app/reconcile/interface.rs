@@ -120,6 +120,22 @@ pub(super) async fn reconcile_dhcp_client<L: DhcpClientRuntimeReconciler + ?Size
     Ok(())
 }
 
+/// The radio whose reservation covers work on this interface.
+///
+/// A virtual AP has no radio of its own until it is created, and both its job
+/// and its parent's create it. Resolve it through the parent: without a shared
+/// reservation they race, and the loser fails with "device busy".
+pub(in crate::app) async fn radio_for(
+    desired: &DesiredNetworkState,
+    network: &dyn NetworkProvider,
+    name: &str,
+) -> Option<String> {
+    let parent = desired.effective().await.ok().and_then(|effective| {
+        crate::wifi::concurrent::parent_for(&effective.network, name).map(str::to_owned)
+    });
+    network.wireless_phy(parent.as_deref().unwrap_or(name))
+}
+
 /// One lane owns all consumers of an interface. Radios are also serialized so
 /// AP/STA transitions cannot overlap on a shared PHY. Read intent only after
 /// acquiring those reservations; a queued job must never replay an old snapshot.
@@ -136,7 +152,7 @@ pub(super) async fn reconcile_interface_runtime_once(
     version: u64,
     observed_interfaces: Arc<HashMap<String, NetworkInterface>>,
 ) -> (u64, Option<Result<()>>) {
-    let phy = network.wireless_phy(name);
+    let phy = radio_for(desired, network.as_ref(), name).await;
     let _radio = match phy {
         Some(phy) => Some(desired.radio_locks.lock(&phy).await),
         None => None,

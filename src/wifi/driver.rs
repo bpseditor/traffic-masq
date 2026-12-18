@@ -16,6 +16,13 @@ impl Profile {
             Self::Standard
         }
     }
+
+    /// Whether hostapd `RELOAD` reaches the air. brcmfmac reads the SSID only
+    /// when the AP starts: after a reload hostapd reports the new configuration
+    /// while the firmware keeps broadcasting the old one.
+    pub(super) fn applies_reload(self) -> bool {
+        self != Self::Brcmfmac
+    }
 }
 
 pub(super) async fn detect(parent: &str) -> Result<Profile> {
@@ -61,6 +68,8 @@ mod tests {
             assert_eq!(Profile::for_driver(name.as_ref()), Profile::Standard);
         }
         assert_eq!(Profile::for_driver("brcmfmac".as_ref()), Profile::Brcmfmac);
+        assert!(Profile::Standard.applies_reload());
+        assert!(!Profile::Brcmfmac.applies_reload());
     }
 }
 
