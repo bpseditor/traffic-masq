@@ -72,10 +72,10 @@ audit](AUDIT.md) for reproducing tests, fixes, and the reviewed boundaries.
 
 | Abstract boundary | Implementation to review when changing the protocol |
 | --- | --- |
-| Registration before mutation | `src/core/transaction.rs`: journal registration and rollback-only pending entry; `src/core/router_transaction.rs`: owned registration task and provisioning secret binding |
+| Registration before mutation | `src/core/transaction.rs`: journal registration and rollback-only pending entry; `src/core/router_transaction/apply.rs`: owned registration task and provisioning secret binding |
 | Successful apply permits confirmation | Interface `AwaitingCommit` / router `Pending`, with confirmation deadline present |
 | Commit admission and persistence | Interface `commit` and its private `commit_with` helper; router `commit`; `src/core/desired.rs` and override persistence |
-| Commit uncertainty fence | `src/core/recovery.rs`: `check_commit`, `fence_commit`; interface pending phase and router status overlay |
+| Commit uncertainty fence | `src/core/recovery/fences.rs`: `check_commit`, `fence_commit`; interface pending phase and router status overlay |
 | Standalone VPN runtime and intent | The existing router registration/commit/rollback states also own standalone VPN operations; `RouterSnapshot.vpn_chain.standalone` captures the prior profile and policy. `RouterCandidate` commits VPN availability, profile selection, mode and token in the same override document. Previous protection is reinstated before tunnel restoration; route replay remaps the restored tunnel ifindex, and failed restoration retains recovery ownership. |
 | Compensation and credential evidence | Interface `rollback_locked`; router `rollback_snapshot`; `src/core/provisioning_secret_transaction.rs` |
 | Stopped recovery and explicit retry | `src/core/recovery_control.rs` |

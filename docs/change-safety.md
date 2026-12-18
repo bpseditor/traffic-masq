@@ -416,7 +416,7 @@ assert!(!events.iter().any(|event| event.starts_with("rollback_")));
 This checks that repair executes runtime work while preserving the committed
 revision. Use the coordinator's repair path for this operation; a new proposed
 configuration must instead use apply and explicit confirmation. The full
-[`repair_inner`](../src/core/router_transaction.rs) owns journal registration,
+[`repair_inner`](../src/core/router_transaction/repair.rs) owns journal registration,
 compensation, ownership settlement and retirement.
 
 ### Prove a failed rollback retains evidence and permits a later change
