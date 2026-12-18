@@ -1111,7 +1111,10 @@ impl WifiClientSupervisor {
         task: &ClientTask,
         reason: &'static str,
     ) -> Result<(), ClientSupervisorError> {
-        if task.record.pid == 0 || !self.inner.process.is_alive(task.record.pid).await? {
+        if task.record.pid == 0 {
+            return self.retire_placeholder(task).await;
+        }
+        if !self.inner.process.is_alive(task.record.pid).await? {
             return self
                 .cleanup_recorded_ctrl(&task.spec.interface, &task.record)
                 .await;
@@ -1132,6 +1135,19 @@ impl WifiClientSupervisor {
             .stop_recorded(&task.record, WifiProcessKind::Client, "wpa_supplicant")
             .await?;
         self.cleanup_recorded_ctrl(&task.spec.interface, &task.record)
+            .await
+    }
+
+    /// The durable record, not the placeholder, identifies what may be removed.
+    async fn retire_placeholder(&self, task: &ClientTask) -> Result<(), ClientSupervisorError> {
+        let interface = &task.spec.interface;
+        let recorded = crate::wifi::lifecycle::stop_unadopted::<ClientSupervisorError>(
+            &self.record_store(interface),
+            self.inner.process.as_ref(),
+            "wpa_supplicant",
+        )
+        .await?;
+        self.cleanup_recorded_ctrl(interface, recorded.as_ref().unwrap_or(&task.record))
             .await
     }
 
@@ -1540,9 +1556,10 @@ impl WifiClientSupervisor {
                 },
             )
             .await?;
+            self.cleanup_recorded_ctrl(interface, &task.record).await?;
+        } else {
+            self.retire_placeholder(&task).await?;
         }
-
-        self.cleanup_recorded_ctrl(interface, &task.record).await?;
 
         task.retry.record_attempt();
         match self

@@ -1895,3 +1895,51 @@ async fn shutdown_reports_failed_stop_retains_record_and_cleans_other_interfaces
     assert!(process.is_alive(1000).await.unwrap());
     assert!(!process.is_alive(1001).await.unwrap());
 }
+
+/// The next daemon's start failed before it examined the surviving record.
+#[tokio::test]
+async fn failed_start_does_not_disown_the_recorded_hostapds_stale_socket() {
+    use std::os::unix::fs::MetadataExt;
+    for liveness in [true, false] {
+        let temp = tempdir().unwrap();
+        let runtime_dir = temp.path().join("hostapd");
+        let process = fake_process();
+        let spec = spec("wlan0", "net-a");
+        test_supervisor(temp.path(), &runtime_dir, process.clone())
+            .await
+            .configure(spec.clone())
+            .await
+            .unwrap();
+        process.kill_externally(1000);
+        // hostapd was killed and left the socket its record identifies.
+        let path = runtime_dir.join("wlan0");
+        let _ = std::fs::remove_file(&path);
+        drop(std::os::unix::net::UnixDatagram::bind(&path).unwrap());
+        let node = std::fs::symlink_metadata(&path).unwrap();
+        let reopened = test_supervisor(temp.path(), &runtime_dir, process.clone()).await;
+        let store = reopened.record_store("wlan0");
+        let mut record = store.load().await.unwrap().unwrap();
+        record.ctrl_dev = Some(node.dev());
+        record.ctrl_ino = Some(node.ino());
+        store.save(&record).await.unwrap();
+
+        reopened
+            .record_failed_startup(&spec, "radio is blocked")
+            .await;
+        // The retry delay after a failed start has passed.
+        reopened
+            .inner
+            .tasks
+            .lock()
+            .await
+            .get_mut("wlan0")
+            .unwrap()
+            .retry = RetryState::default();
+        if liveness {
+            assert!(reopened.ensure_interface_alive("wlan0").await.unwrap());
+        } else {
+            reopened.configure(spec).await.unwrap();
+        }
+        assert_eq!(process.spawn_count(), 2);
+    }
+}

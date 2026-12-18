@@ -3009,3 +3009,50 @@ async fn convergence_raises_link_before_starting_dhcp() {
     assert!(failures.is_empty(), "{failures:?}");
     assert_eq!(*client.readiness_checks.lock().await, 1);
 }
+
+#[tokio::test]
+async fn virtual_ap_shares_its_parents_radio_before_it_exists() {
+    let directory = tempdir().unwrap();
+    let mut config = AppConfig::default();
+    let parent = InterfaceConfig {
+        wifi_concurrent: true,
+        randomize_mac: false,
+        mac_address: None,
+        role: InterfaceRole::Input,
+        managed: true,
+        ipv4: None,
+        dhcp: None,
+        dhcp_client: None,
+        wifi: None,
+        wifi_client: None,
+    };
+    config.network.interfaces.insert("wlan0".into(), parent);
+    let overrides = RuntimeOverrideManager::load(directory.path(), &config)
+        .await
+        .unwrap();
+    let desired = DesiredNetworkState::new(config, overrides);
+    let network = FakeNetworkProvider::default();
+    for (name, phy) in [("wlan0", "phy0"), ("wlan1", "phy1")] {
+        network
+            .wireless_phys
+            .lock()
+            .unwrap()
+            .insert(name.into(), phy.into());
+    }
+    let ap = crate::wifi::concurrent::ap_name("wlan0");
+    assert!(network.wireless_phy(&ap).is_none(), "not created yet");
+    for (name, expected) in [
+        ("wlan0", Some("phy0")),
+        (ap.as_str(), Some("phy0")),
+        ("wlan1", Some("phy1")),
+        ("eth0", None),
+    ] {
+        assert_eq!(
+            reconcile::radio_for(&desired, &network, name)
+                .await
+                .as_deref(),
+            expected,
+            "{name}"
+        );
+    }
+}
