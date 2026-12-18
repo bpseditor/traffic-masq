@@ -178,6 +178,9 @@ pub(crate) fn render_router(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mu
             Some(RecoveryAction::AwaitCleanup) => {
                 "Cleanup retries automatically; press r to refresh recovery status"
             }
+            Some(RecoveryAction::AwaitRepair) => {
+                "You can keep editing; fix the conflict or apply a new configuration"
+            }
             _ => "Follow the required recovery action before starting new router mutations",
         };
         status_lines.push(Line::styled(

@@ -676,7 +676,7 @@ pub async fn run_daemon_with_config_file(
         let _network_mutation = network_mutations.write().await;
         match missing_router_repair_interfaces(&desired, network_provider.as_ref()).await {
             Ok(missing) if missing.is_empty() => {
-                if let Err(error) = coordinator.repair(desired.clone()).await {
+                if let Err(error) = coordinator.repair_at_startup(desired.clone()).await {
                     tracing::error!(operation = "repair_committed_router", error = %format!("{error:#}"),
                         "router convergence degraded; control plane remains available");
                 }

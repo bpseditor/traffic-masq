@@ -56,6 +56,23 @@ fn router_recovery_notice(
     })
 }
 
+/// The transaction has ended, so this notice informs without blocking.
+fn router_degraded_notice(failures: Vec<String>) -> RouterRecoveryNotice {
+    let (code, action) = (RecoveryCode::RouterDegraded, RecoveryAction::AwaitRepair);
+    RouterRecoveryNotice {
+        recovery_progress: None,
+        recovery_code: code.as_str().to_owned(),
+        invariant: code.invariant().to_owned(),
+        summary: "Rollback was incomplete. Saved configuration is in force and is being repaired."
+            .to_owned(),
+        blocked_operation: "none".to_owned(),
+        operator_action: action.as_str().to_owned(),
+        operator_guidance: action.guidance().to_owned(),
+        runbook: code.runbook_ref().to_owned(),
+        failures,
+    }
+}
+
 // Health probes may queue behind a Wi-Fi reconfiguration. Observational API
 // requests must still expose the transaction state while those consumers start.
 async fn router_health_for_status(
@@ -100,6 +117,11 @@ impl ControlService {
                     .join("router-transaction.json"),
             );
             notice
+        });
+        let recovery = recovery.or_else(|| {
+            (status == CoordinatorStatus::Idle)
+                .then(|| coordinator.degraded.map(router_degraded_notice))
+                .flatten()
         });
         Response::RouterStatus {
             desired_revision: Some(candidate.base_revision()),
@@ -475,6 +497,15 @@ impl ControlService {
         };
         match router.rollback_with_token(&token).await {
             Ok(()) => Response::RouterRolledBack,
+            Err(error) if error.is::<crate::core::router_transaction::RollbackDegraded>() => {
+                let failures = error
+                    .downcast::<crate::core::router_transaction::RollbackDegraded>()
+                    .map(|degraded| degraded.0)
+                    .unwrap_or_default();
+                Response::RouterError {
+                    detail: RouterErrorDetail::RollbackFailed { failures },
+                }
+            }
             Err(error) if error.is::<crate::core::router_transaction::RecoveryConflict>() => {
                 Response::Error {
                     message: error.to_string(),

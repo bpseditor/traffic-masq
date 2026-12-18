@@ -466,6 +466,7 @@ struct FakeDataplaneProvider {
     state: Arc<Mutex<RouterDataplaneSnapshot>>,
     fail_next_apply: Arc<Mutex<bool>>,
     missing_next_apply: Arc<Mutex<Option<(String, String)>>>,
+    missing_gateway: Arc<std::sync::atomic::AtomicBool>,
     apply_calls: Arc<std::sync::atomic::AtomicUsize>,
     restore_calls: Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -481,6 +482,7 @@ impl Default for FakeDataplaneProvider {
             })),
             fail_next_apply: Arc::new(Mutex::new(false)),
             missing_next_apply: Arc::new(Mutex::new(None)),
+            missing_gateway: Default::default(),
             apply_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             restore_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
@@ -498,6 +500,14 @@ impl RouterDataplaneProvider for FakeDataplaneProvider {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if let Some((role, interface)) = self.missing_next_apply.lock().await.take() {
             return Err(RouterDataplaneInterfaceMissing { role, interface }.into());
+        }
+        if self
+            .missing_gateway
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(
+                crate::firewall::sharing::SharingUnavailable::DefaultRoute("wan0".into()).into(),
+            );
         }
         let mut fail = self.fail_next_apply.lock().await;
         if *fail {
@@ -1714,6 +1724,32 @@ async fn missing_dataplane_interface_defers_startup_without_leaving_partial_stat
     assert!(state.dataplane.snapshot().await.unwrap().owned.is_some());
     restore_router_dataplane(&state).await.unwrap();
     assert!(state.dataplane.snapshot().await.unwrap().owned.is_none());
+}
+
+#[tokio::test]
+async fn missing_wan_gateway_defers_startup_instead_of_stopping_the_daemon() {
+    let network = Arc::new(FakeNetworkProvider::default());
+    network.add_interface("wan0", 1).await;
+    network.add_interface("lan0", 2).await;
+    let desired = desired_with_route_and_dataplane();
+    let dataplane_provider = FakeDataplaneProvider::default();
+    let missing = dataplane_provider.missing_gateway.clone();
+    missing.store(true, std::sync::atomic::Ordering::SeqCst);
+
+    let state = apply_router_dataplane(&desired, network.clone(), dataplane_provider)
+        .await
+        .expect("missing gateway must defer startup");
+    assert!(network.routes.lock().await.is_empty());
+    assert!(state.dataplane.snapshot().await.unwrap().owned.is_none());
+
+    missing.store(false, std::sync::atomic::Ordering::SeqCst);
+    let plan = state
+        .dataplane
+        .plan_target(desired.dataplane.clone())
+        .await
+        .unwrap();
+    state.dataplane.apply(&plan).await.unwrap();
+    assert!(state.dataplane.snapshot().await.unwrap().owned.is_some());
 }
 
 #[tokio::test]

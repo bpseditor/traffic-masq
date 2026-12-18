@@ -39,9 +39,10 @@ impl ShutdownPlan {
             .as_ref()
             .is_some_and(PendingShutdownRequest::restores_interfaces);
         let commit_uncertain = recovery.check_commit(&config.runtime.state_dir).err();
-        let stopped_recovery = !recovery
-            .stopped_journals(&config.runtime.state_dir)
-            .is_empty();
+        let stopped_recovery = recovery.router_degraded(&config.runtime.state_dir)
+            || !recovery
+                .stopped_journals(&config.runtime.state_dir)
+                .is_empty();
         let mut errors = Vec::new();
         if let Some(error) = &commit_uncertain {
             errors.push(error.to_string());

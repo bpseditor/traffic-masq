@@ -49,10 +49,11 @@ failure does not change the committed outcome.
 | `reachable_safe` | Every finite execution prefix preserves the safety invariant. |
 | `unresolved_keeps_journal` | An unresolved transaction retains durable recovery evidence. |
 | `runtime_restoration_requires_secrets` | Successful runtime restoration has credential restoration evidence. |
-| `journal_retirement_requires_outcome` | Journal removal follows a durable commit or completed restoration. |
+| `journal_retirement_requires_outcome` | Journal removal follows a durable commit, completed restoration, verified repair or a durable degraded record. |
 | `indeterminate_is_fenced` | An uncertain commit permits no further in-process protocol steps. |
 | `committed_never_restores` | A durable commit cannot transition into compensation. |
 | `stopped_requires_manual_retry` | Stopped recovery resumes only through explicit retry. |
+| `degraded_keeps_record` | A degraded router keeps its durable record and has restored credentials. |
 | `commit_admission_requires_successful_apply` | Confirmation starts only from successful apply. |
 
 The proofs use induction over reachable states and case analysis over protocol
@@ -78,6 +79,7 @@ audit](AUDIT.md) for reproducing tests, fixes, and the reviewed boundaries.
 | Standalone VPN runtime and intent | The existing router registration/commit/rollback states also own standalone VPN operations; `RouterSnapshot.vpn_chain.standalone` captures the prior profile and policy. `RouterCandidate` commits VPN availability, profile selection, mode and token in the same override document. Previous protection is reinstated before tunnel restoration; route replay remaps the restored tunnel ifindex, and failed restoration retains recovery ownership. |
 | Compensation and credential evidence | Interface `rollback_locked`; router `rollback_snapshot`; `src/core/provisioning_secret_transaction.rs` |
 | Stopped recovery and explicit retry | `src/core/recovery_control.rs` |
+| Degraded outcome and repair | `src/core/router_transaction/degraded.rs`: `settle_degraded` publishes the record before `retire_into_degraded`; `resolve_degraded` removes it after a verified full repair. Router only; interface recovery has no such transition |
 | Retirement after outcome | Interface `clear_journal`; router `clear_journal` and committed-token recovery paths |
 
 Router rollback restores credentials before invoking runtime restoration. The

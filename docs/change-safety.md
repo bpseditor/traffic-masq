@@ -108,8 +108,8 @@ Journal registration must retain its reservations until durable evidence has an
 owner, including when the caller is cancelled. Interface apply transfers
 compensation to an owned task that reacquires the required locks without
 resetting recovery budgets. Router apply and repair instead retain their journal
-and inspectable rollback-only token in `recovery_required`; cancellation requires
-explicit rollback and does not launch background compensation. Shutdown and
+and inspectable rollback-only token in `recovery_required`; caller cancellation
+requires explicit rollback and does not launch background compensation. Shutdown and
 restart preserve that stopped router recovery until an explicit retry.
 Cancellation of an async caller does not stop a queued or running blocking
 worker: storage, credential and kernel workers retain their reservations until
@@ -196,10 +196,15 @@ apply, timeout, explicit rollback, cancelled work, shutdown or startup:
    interfaces, then previous DHCP clients. Candidate cleanup must precede
    interface restoration; previous DHCP clients restart afterwards.
 5. Preserve snapshot, secret and control records whenever restoration is
-   incomplete. Confirmation and overlapping mutation remain blocked. Apply the
-   shared bounded recovery policy; do not reset its budget on a device event.
-6. Retire journals only after restoration and dependent cleanup complete, or
-   independent commit proof makes rollback obsolete. Cleanup failure must not
+   incomplete and attempts remain. Confirmation and overlapping mutation remain
+   blocked. Apply the shared bounded recovery policy; do not reset its budget on
+   a device event. When a **router** cycle stops after credentials were restored
+   and the restoration hooks ran, end it as [degraded](#degraded-router-outcome).
+   Failed credentials, ownership reconstruction or storage, and every interface
+   stop, keep the journal and its fence.
+6. Retire journals only after restoration and dependent cleanup complete,
+   independent commit proof makes rollback obsolete, or the degraded record
+   durably holds the remaining router ownership evidence. Cleanup failure must not
    trigger a second destructive rollback of an already restored state.
    Repair of already committed router intent has a separate successful outcome:
    settle runtime ownership and retire the repair journal without entering
@@ -207,6 +212,26 @@ apply, timeout, explicit rollback, cancelled work, shutdown or startup:
    ownership until compensation and cleanup are resolved.
 7. Verify that a new edit can apply and commit, and that reloading committed
    storage yields its revision and intent. A cleared error alone is insufficient.
+
+### Degraded router outcome
+
+A stopped rollback must not become a permanent lock: a conflict or a missing
+gateway often needs the very changes the lock would refuse. Committed intent did
+not change during the transaction, so it is a valid target to converge to.
+
+* Publish `router-degraded.json` before retiring the secret and transaction
+  journals. Startup matches the token and finishes an interrupted hand-over
+  without replaying hooks.
+* The coordinator returns to `idle`. The state is reported, never used as an
+  admission fence, and never described as a completed rollback.
+* Keep affected interfaces in router scope and reclaim recorded VPN hops on
+  startup, so applying committed or new intent stops their leftovers.
+* Further failures merge into the record. The oldest interface state wins.
+* Automatic repair has its own delay, from 30 seconds to 5 minutes. A missing
+  link or gateway defers it before any journal or write.
+* Remove the record only after a full repair verified committed intent and
+  interfaces absent from that intent were restored. A commit alone is not proof.
+* Baseline restoration at shutdown stays disabled while the record exists.
 
 Ownership checks apply throughout: recovery must preserve foreign resources.
 Successful interface rollback means restoring configuration and completing
@@ -278,7 +303,9 @@ Current regression coverage:
 | `reviewed_sharing_plan_rejects_changed_revision_or_observation_before_apply` | Preview metadata rejects stale revision/fingerprint without starting a transaction; a fresh plan then commits |
 | `overlapping_writes_require_idle_but_reads_and_transaction_owners_remain_available` | Shared request classification for overlapping writes, reads and scoped transaction owners |
 | `lan_rollback_restores_runtime_and_storage_then_allows_a_confirmed_edit` | Control API → real reconciliation → manual/timeout rollback → address restoration and journal cleanup → next apply/commit → storage reload |
-| `every_recovery_stage_preserves_proof_across_restart_then_accepts_a_new_change` | Fault in each of nine router restoration hooks → all remaining hooks attempted → immutable journal and secret evidence retained → commit/apply blocked → storage reopened and stopped recovery preserved → explicit complete retry → next apply/commit persisted |
+| `conflict_in_any_stage_ends_the_transaction_and_survives_restart` | Conflict in each of nine router restoration hooks → journal and secrets retired, no fence, record survives restart without replay → repair removes it → next apply/commit persisted |
+| [`degraded` tests](../src/core/router_transaction/tests/degraded.rs) | Interrupted hand-over, failed prerequisites, repair pacing, leftover interfaces, merged failures and unreadable records |
+| `every_recovery_stage_preserves_proof_across_restart_then_accepts_a_new_change` | Storage fault in each of nine router restoration hooks → all remaining hooks attempted → immutable journal and secret evidence retained → commit/apply blocked → storage reopened and stopped recovery preserved → explicit complete retry → next apply/commit persisted |
 | [`transaction` tests](../src/core/transaction/tests.rs) and [regressions](../src/core/transaction/tests/regressions.rs) | Interface apply, confirmation, cancellation and recovery regressions |
 | [`router_transaction` tests](../src/core/router_transaction/tests.rs) | Repair without a new revision, credential restoration ordering, commit uncertainty, cancellation and cleanup receipts |
 | [`provisioning_secret_transaction` tests](../src/core/provisioning_secret_transaction/tests.rs) | Token-bound secret restoration, retained journals, schema validation and independent commit proof |
@@ -367,12 +394,12 @@ compensation, ownership settlement and retirement.
 ### Prove a failed rollback retains evidence and permits a later change
 
 The [router recovery matrix](../src/core/router_transaction/tests/recovery_chain.rs)
-injects a failure in each restoration hook. After apply has produced `token` and
+injects a storage failure in each restoration hook, which must keep the stop. After apply has produced `token` and
 the test has captured `original_journal`, its failure checks include:
 
 ```rust
 fake.fail_rollback(failed_stage);
-*fake.rollback_failure_kind.lock().unwrap() = Some(recovery_control::FailureKind::Conflict);
+*fake.rollback_failure_kind.lock().unwrap() = Some(recovery_control::FailureKind::Storage);
 
 assert!(coordinator.rollback_with_token(&token).await.is_err());
 assert_eq!(rollback_events(&fake), RESTORATION);

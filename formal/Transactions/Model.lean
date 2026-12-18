@@ -3,7 +3,7 @@ namespace Transactions
 /-- One transaction scope. Locking and durable I/O are abstract boundaries. -/
 inductive Phase where
   | idle | registered | applying | awaitingCommit | committing
-  | rollbackRequired | recoveryRequired | commitIndeterminate | settled
+  | rollbackRequired | recoveryRequired | commitIndeterminate | degraded | settled
   deriving DecidableEq, Repr
 
 structure State where
@@ -12,6 +12,10 @@ structure State where
   commitProof : Bool := false
   secretsRestored : Bool := false
   runtimeRestored : Bool := false
+  /-- Durable evidence for resources an ended rollback did not restore. -/
+  degradedRecord : Bool := false
+  /-- Committed intent was applied and verified after a degraded outcome. -/
+  repaired : Bool := false
   deriving DecidableEq, Repr
 
 def initial : State := {}
@@ -49,7 +53,14 @@ inductive Step : State → State → Prop where
   | rollbackSucceeded (s : State) (h : s.phase = .rollbackRequired)
       (restored : s.runtimeRestored = true) :
       Step s { s with phase := .settled }
-  | retireJournal (s : State) (h : s.phase = .settled) :
+  /-- Router only: hooks ran after credential restoration, but not all succeeded.
+  The record is published before the journal can be retired. -/
+  | degrade (s : State) (h : s.phase = .rollbackRequired)
+      (credentials : s.secretsRestored = true) :
+      Step s { s with phase := .degraded, degradedRecord := true }
+  | repairCommitted (s : State) (h : s.phase = .degraded) :
+      Step s { s with phase := .settled, degradedRecord := false, repaired := true }
+  | retireJournal (s : State) (h : s.phase = .settled ∨ s.phase = .degraded) :
       Step s { s with journal := false }
 
 /-- Finite execution prefixes, including interrupted operations. -/
@@ -58,13 +69,16 @@ inductive Reachable : State → Prop where
   | next {s t : State} : Reachable s → Step s t → Reachable t
 
 def unresolved (phase : Phase) : Prop :=
-  phase ≠ .idle ∧ phase ≠ .settled
+  phase ≠ .idle ∧ phase ≠ .settled ∧ phase ≠ .degraded
 
-/-- Evidence remains until a durable commit or successful restoration. -/
+/-- Evidence remains until a durable commit, successful restoration, or transfer
+to the degraded record, which itself remains until committed intent is verified. -/
 def Safe (s : State) : Prop :=
   (unresolved s.phase → s.journal = true) ∧
   (s.runtimeRestored = true → s.secretsRestored = true) ∧
-  (s.phase = .settled → s.commitProof = true ∨ s.runtimeRestored = true) ∧
+  (s.phase = .settled →
+    s.commitProof = true ∨ s.runtimeRestored = true ∨ s.repaired = true) ∧
+  (s.phase = .degraded → s.degradedRecord = true ∧ s.secretsRestored = true) ∧
   (s.commitProof = true → s.phase = .settled)
 
 end Transactions

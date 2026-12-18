@@ -7,9 +7,12 @@ theorem initial_safe : Safe initial := by
 
 theorem step_preserves_safe {s t : State} (safe : Safe s) (step : Step s t) :
     Safe t := by
-  cases step <;> simp_all [Safe, unresolved]
-  rename_i eligible
-  rcases eligible with h | h | h <;> simp_all
+  cases step
+  case compensate eligible =>
+    rcases eligible with h | h | h <;> simp_all [Safe, unresolved]
+  case retireJournal ended =>
+    rcases ended with h | h <;> simp_all [Safe, unresolved]
+  all_goals simp_all [Safe, unresolved]
 
 theorem reachable_safe {s : State} (reachable : Reachable s) : Safe s := by
   induction reachable with
@@ -27,9 +30,14 @@ theorem runtime_restoration_requires_secrets {s : State} (reachable : Reachable 
 theorem journal_retirement_requires_outcome {s t : State}
     (reachable : Reachable s) (step : Step s t)
     (before : s.journal = true) (after : t.journal = false) :
-    s.commitProof = true ∨ s.runtimeRestored = true := by
+    s.commitProof = true ∨ s.runtimeRestored = true ∨ s.repaired = true ∨
+      s.degradedRecord = true := by
+  have safe := reachable_safe reachable
   cases step <;> simp_all
-  exact (reachable_safe reachable).2.2.1 ‹s.phase = .settled›
+  rename_i ended
+  rcases ended with h | h
+  · rcases safe.2.2.1 h with p | p | p <;> simp [p]
+  · simp [(safe.2.2.2.1 h).1]
 
 /-- A fence has no in-process outgoing transition. Restart needs durable proof
 resolution and is deliberately outside this single-process model. -/
@@ -42,7 +50,7 @@ theorem committed_never_restores {s t : State} (reachable : Reachable s)
     (committed : s.commitProof = true) (step : Step s t) :
     t.phase = .settled ∧ t.commitProof = true ∧
       t.runtimeRestored = s.runtimeRestored := by
-  have settled := (reachable_safe reachable).2.2.2 committed
+  have settled := (reachable_safe reachable).2.2.2.2 committed
   cases step <;> simp_all
 
 /-- The only exit from stopped recovery is explicit retry. -/
@@ -50,6 +58,12 @@ theorem stopped_requires_manual_retry {s t : State}
     (stopped : s.phase = .recoveryRequired) (step : Step s t) :
     t = { s with phase := .rollbackRequired } := by
   cases step <;> simp_all
+
+/-- An incomplete rollback always leaves evidence and restored credentials. -/
+theorem degraded_keeps_record {s : State} (reachable : Reachable s)
+    (degraded : s.phase = .degraded) :
+    s.degradedRecord = true ∧ s.secretsRestored = true :=
+  (reachable_safe reachable).2.2.2.1 degraded
 
 theorem commit_admission_requires_successful_apply {s t : State}
     (step : Step s t) (admitted : t.phase = .committing) :

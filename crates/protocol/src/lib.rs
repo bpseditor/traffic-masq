@@ -1747,6 +1747,10 @@ pub enum Response {
     RouterRolledBack,
     RouterCancelled {
         sharing_deferred: bool,
+        /// Resources the final attempt could not restore. The transaction has
+        /// ended; the daemon repairs them toward saved configuration.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unresolved: Vec<String>,
     },
     RouterPendingTransaction {
         /// Advisory wall-clock deadline, absent during recovery or for older daemons.

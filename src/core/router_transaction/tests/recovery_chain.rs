@@ -2,7 +2,7 @@
 //! OS adapters are simulated; journals, secrets, fences and restart admission are real.
 use super::*;
 
-const RESTORATION: &[&str] = &[
+pub(super) const RESTORATION: &[&str] = &[
     "rollback_dataplane",
     "rollback_routes",
     "rollback_dhcp",
@@ -14,7 +14,7 @@ const RESTORATION: &[&str] = &[
     "rollback_uplink_dhcp",
 ];
 
-fn rollback_events(fake: &FakeSubsystems) -> Vec<String> {
+pub(super) fn rollback_events(fake: &FakeSubsystems) -> Vec<String> {
     fake.events()
         .into_iter()
         .filter(|event| event.starts_with("rollback_"))
@@ -39,7 +39,7 @@ async fn every_recovery_stage_preserves_proof_across_restart_then_accepts_a_new_
         let journal = coordinator.inner.journal.clone();
         let original_journal = std::fs::read(&journal).unwrap();
         fake.fail_rollback(failed_stage);
-        *fake.rollback_failure_kind.lock().unwrap() = Some(recovery_control::FailureKind::Conflict);
+        *fake.rollback_failure_kind.lock().unwrap() = Some(recovery_control::FailureKind::Storage);
 
         assert!(
             coordinator.rollback_with_token(&token).await.is_err(),

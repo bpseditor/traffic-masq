@@ -1023,26 +1023,36 @@ impl RouterManager {
         Ok(())
     }
 
-    /// Preserve error types until the recovery policy has classified the failure.
-    pub async fn rollback_to_classified(&self, snapshot: &RouterSnapshot) -> Result<()> {
-        let mut errors = self
-            .rollback_stages_classified(snapshot, Stage::ALL, None)
+    /// Attempt every restoration hook and return each unresolved one.
+    ///
+    /// On a final pass, only a missing input to the derived sharing refresh can
+    /// be deferred (second value). The captured firewall, forwarding and routing
+    /// must still be restored.
+    pub(crate) async fn restore(
+        &self,
+        snapshot: &RouterSnapshot,
+        final_pass: bool,
+    ) -> (Vec<anyhow::Error>, bool) {
+        let mut deferred = false;
+        let errors = self
+            .rollback_stages_classified(snapshot, Stage::ALL, final_pass.then_some(&mut deferred))
             .await;
+        (errors, deferred)
+    }
+
+    /// Preserve error types until the recovery policy has classified the failure.
+    pub(crate) fn restoration_result(mut errors: Vec<anyhow::Error>) -> Result<()> {
         if errors.len() == 1 && errors[0].is::<super::recovery_control::WaitingForGateway>() {
             return Err(errors.remove(0));
         }
         crate::core::recovery_control::aggregate(errors, "router rollback was incomplete")
     }
 
-    /// Only a missing input to the final, derived routing refresh can be
-    /// deferred. The captured firewall, forwarding and routing must be restored.
-    pub(crate) async fn cancel_to_snapshot(&self, snapshot: &RouterSnapshot) -> Result<bool> {
-        let mut deferred = false;
-        let errors = self
-            .rollback_stages_classified(snapshot, Stage::ALL, Some(&mut deferred))
-            .await;
-        crate::core::recovery_control::aggregate(errors, "router cancellation incomplete")?;
-        Ok(deferred)
+    /// Restore one interface that committed intent no longer describes.
+    pub(crate) async fn restore_interface(&self, snapshot: &InterfaceSnapshot) -> Result<()> {
+        self.subsystems
+            .rollback_interfaces(std::slice::from_ref(snapshot))
+            .await
     }
 
     async fn rollback_stages(&self, snapshot: &RouterSnapshot, stages: &[Stage]) -> Vec<String> {
