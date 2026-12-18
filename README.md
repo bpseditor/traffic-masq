@@ -461,6 +461,7 @@ interface names and addresses before using it.
 sudo traffic-masqd config path      # Show the selected configuration path
 sudo traffic-masqd config show      # Print the selected configuration
 sudo traffic-masqd config validate  # Check the configuration
+sudo traffic-masqd paths            # Show all files and where each setting comes from
 ```
 
 To select another file, pass the global option before the command:
@@ -469,11 +470,7 @@ To select another file, pass the global option before the command:
 sudo traffic-masqd --config /path/to/config.toml start
 ```
 
-| Data | Default location |
-| --- | --- |
-| State, profiles and authentication database | `/var/lib/traffic-masq` |
-| Logs | `/var/log/traffic-masq` |
-| Local API socket | `/run/traffic-masq/traffic-masqd.sock` |
+[Where everything is and what you may touch](docs/files.md) lists every file on one page.
 
 ## Reset to defaults
 
@@ -569,6 +566,7 @@ traffic-masq is under development; use a spare machine for testing.
 ## More documentation
 
 - [Operating guide](docs/usage.md): installation options, configuration and TUI behavior.
+- [Files](docs/files.md): where everything is, what you may touch and which setting wins.
 - [Configuration reference](docs/configuration.md): supported TOML fields, defaults and examples.
 - [HTTP API](docs/api.md): authentication, endpoints, JSON schemas and commit-confirm flows.
 - [Recovery runbook](docs/recovery.md): `TM-REC-xxx` operator procedures for startup-blocking and degraded recovery.

@@ -368,6 +368,12 @@ impl Registration {
         }
         Ok(())
     }
+    /// Files the installer put in place, for display only.
+    pub(crate) fn installed_paths(&self) -> impl Iterator<Item = &Path> {
+        [self.daemon.as_path(), Path::new(RECEIPT)]
+            .into_iter()
+            .chain(self.files.iter().map(|file| file.path.as_path()))
+    }
     fn runit_link(&self) -> Option<PathBuf> {
         self.runit_service_dir.as_ref().map(|p| p.join(NAME))
     }

@@ -12,8 +12,8 @@ managed interfaces instead.
 The daemon merges the selected file with persisted overrides in
 `<runtime.state_dir>/runtime-overrides.json`. Committed TUI/API edits can therefore
 supersede a later file edit. `config show` fills in file defaults but does not
-show these overrides. Use the interface/router configuration API or the TUI to
-inspect effective settings. API HTTPS and security settings expose active and
+show these overrides. `sudo traffic-masqd paths` lists each setting with its
+origin, including file values that a saved change overrides. API HTTPS and security settings expose active and
 desired values; HTTPS changes need a restart.
 
 File edits require a daemon restart. Validate first and keep the same `--config`

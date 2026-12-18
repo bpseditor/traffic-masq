@@ -5,6 +5,7 @@ use crate::core::mutation::NetworkMutationGate;
 mod daemon_shutdown;
 pub mod init;
 pub mod installer;
+pub mod paths;
 mod process;
 mod reconcile;
 pub mod reset;

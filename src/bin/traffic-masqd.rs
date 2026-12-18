@@ -6,6 +6,7 @@ use clap::{Parser, Subcommand};
 use nix::unistd::Uid;
 use traffic_masq::app::init::{self, NativeRunner, ServiceStore};
 use traffic_masq::app::installer::{self, InstallArgs, UninstallArgs};
+use traffic_masq::app::paths;
 use traffic_masq::app::reset::{self, ResetArgs};
 use traffic_masq::app::service::{self, ServiceStatus};
 use traffic_masq::app::{
@@ -91,6 +92,9 @@ enum Command {
         #[arg(short, long)]
         follow: bool,
     },
+
+    /// Show where every file lives and where each setting comes from
+    Paths,
 
     /// Manage daemon authentication
     Auth {
@@ -309,6 +313,7 @@ async fn run_cli() -> Result<()> {
             require_root()?;
             service::print_logs(config, lines, follow).await
         }
+        Command::Paths => paths::show(&resolved).await,
         Command::Auth {
             command: AuthCommand::SetPassword,
         } => {

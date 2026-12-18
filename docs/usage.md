@@ -371,8 +371,8 @@ and be readable; errors do not fall back to another source. The built-in
 defaults do not manage network interfaces.
 
 `config show` prints the selected file configuration (with defaults filled in),
-not the runtime overrides saved by the TUI or API. Inspect the effective
-interface/router settings through the TUI or API. `config validate` validates
+not the runtime overrides saved by the TUI or API. `traffic-masqd paths` shows
+both and names the origin of each setting. `config validate` validates
 the file configuration; it does not test live connectivity.
 
 An Internet-sharing configuration example is available at
@@ -848,6 +848,7 @@ traffic-masqd [--config <path>] <command>
 | `restart [--force] [--timeout-seconds N]` | Stop, then start through the same service integration; default timeout is 30 seconds for each phase. |
 | `status` | Print process and API state. |
 | `logs [-n N] [--follow]` | Read the daemon log. |
+| `paths` | Show every file location and where each setting comes from; see [files](files.md). |
 | `auth set-password` | Reset the password while the daemon is stopped. |
 | `config path` | Print the selected configuration path. |
 | `config show` | Print the selected configuration. |
@@ -924,15 +925,8 @@ available in this mode.
 
 ## Runtime paths
 
-Default paths are:
-
-| Data | Path |
-| --- | --- |
-| State | `/var/lib/traffic-masq` |
-| Logs | `/var/log/traffic-masq` |
-| Socket | `/run/traffic-masq/traffic-masqd.sock` |
-| PID file | `/run/traffic-masq/traffic-masqd.pid` |
-| Authentication database | `/var/lib/traffic-masq/auth.sqlite3` |
+See [where everything is and what you may touch](files.md), or run
+`sudo traffic-masqd paths` for the locations used by your installation.
 
 ## Network changes
 
