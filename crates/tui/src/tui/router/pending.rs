@@ -400,8 +400,19 @@ pub(crate) async fn finish_router_pending(
             app.router_ui.router_pending = None;
             return_after_transaction(app, client).await;
         }
-        Ok(Response::RouterCancelled { sharing_deferred }) if final_pass => {
-            if sharing_deferred {
+        Ok(Response::RouterCancelled {
+            sharing_deferred,
+            unresolved,
+        }) if final_pass => {
+            if !unresolved.is_empty() {
+                app.push_message(
+                    LogLevel::Warn,
+                    format!(
+                        "Change cancelled, but some resources were not restored. Saved configuration is being repaired: {}",
+                        unresolved.join("; ")
+                    ),
+                );
+            } else if sharing_deferred {
                 app.push_message(
                     LogLevel::Warn,
                     "Change cancelled. Sharing will refresh when connectivity returns.",

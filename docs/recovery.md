@@ -151,7 +151,7 @@ convergence remain fenced until restart resolves durable storage.
 
 ## Recovery codes
 
-Recovery conditions have stable `TM-REC-xxx` identifiers. Most are fatal startup blockers, while `TM-REC-207` and `TM-REC-208` describe degraded router recovery states in which the control plane remains available. The identifier is the primary operator reference; the invariant remains the machine-readable description of the condition. Codes are never reused for another invariant.
+Recovery conditions have stable `TM-REC-xxx` identifiers. Most are fatal startup blockers, while `TM-REC-207` and `TM-REC-208` describe degraded router recovery states in which the control plane remains available. `TM-REC-210` reports an incomplete router rollback that blocks nothing. The identifier is the primary operator reference; the invariant remains the machine-readable description of the condition. Codes are never reused for another invariant.
 
 | Code | Invariant | Domain |
 | --- | --- | --- |
@@ -166,6 +166,7 @@ Recovery conditions have stable `TM-REC-xxx` identifiers. Most are fatal startup
 | [`TM-REC-207`](#tm-rec-207) | `router_rollback_failed` | Degraded router rollback recovery |
 | [`TM-REC-208`](#tm-rec-208) | `router_journal_cleanup_pending` | Recovered router state awaiting journal cleanup |
 | [`TM-REC-209`](#tm-rec-209) | `commit_indeterminate` | Router commit outcome cannot be proven from storage |
+| [`TM-REC-210`](#tm-rec-210) | `router_degraded` | Incomplete router rollback, repair in progress |
 | [`TM-REC-301`](#tm-rec-301) | `restore_provisioning_secrets` | Provisioning recovery umbrella |
 | [`TM-REC-302`](#tm-rec-302) | `valid_provisioning_secret_snapshot` | Provisioning journal decoding |
 | [`TM-REC-303`](#tm-rec-303) | `supported_provisioning_secret_schema` | Provisioning journal schema |
@@ -186,6 +187,7 @@ with the recovery code as the first decision point.
 | `use_compatible_daemon` | The journal schema is newer or otherwise unsupported by this binary. | Use a daemon version that supports the reported schema, or restore a coherent state backup. |
 | `retry_rollback` | Runtime rollback failed after the journal was understood. | Repair the reported runtime/network cause and retry rollback while preserving the journal. |
 | `await_cleanup` | Runtime recovery completed but journal housekeeping is still pending. | Preserve the metadata, repair storage access if necessary, and wait for automatic cleanup retry; do not recreate the journal. |
+| `await_repair` | A router rollback ended incomplete and nothing is blocked. | Correct the reported conflict or apply a new configuration; the daemon keeps repairing toward saved configuration. |
 
 ## Filesystem access failures
 
@@ -399,6 +401,40 @@ the document, but network convergence and rollback remain available. This
 exception does not apply to writes that change network intent, commit tokens,
 or any other persisted field apart from API/security settings and the revision.
 
+### TM-REC-210
+
+**Router degraded.** A rollback ran every restoration hook, but at least one
+resource was not restored. Examples are a route owned by another program, or a
+WAN gateway that did not return within the recovery budget. A timed-out attempt
+is also recorded this way, with all router resources treated as unverified.
+
+The transaction has ended and its token is no longer valid. Nothing is blocked:
+saved configuration stays in force and you can apply a new change. The daemon
+repairs the router toward saved configuration. It starts after 30 seconds and
+doubles the delay after each failure, up to 5 minutes. Device events do not
+shorten the delay; a successful commit or an explicit repair runs without it.
+Waiting for a link or gateway does not use an attempt.
+
+1. Read `failures` in the router status. Each entry names the stage and cause.
+2. Correct the conflict, or apply a configuration that avoids it.
+3. Check that the notice disappears. It is removed only after the daemon has
+   applied and verified saved configuration and cleaned up interfaces that the
+   configuration no longer mentions.
+
+Resources owned by other programs are never removed. Do not assume that the
+previous connectivity is back while the notice is present.
+
+The evidence is stored in `router-degraded.json` in the state directory
+(version 1, mode `0600`). It holds the oldest known state of each affected
+interface and the VPN hops that may remain. It is written before the transaction
+journal is retired. If the daemon stops between the two, startup finishes the
+hand-over without running the hooks again. Shutdown preserves interfaces while
+the record exists. An unreadable or unsupported record is kept under a
+`.corrupt` name and reported; inspect those interfaces manually.
+
+Older daemons ignore this file and would lose track of leftovers. Resolve the
+degraded state before downgrading.
+
 ## Provisioning-secret recovery failures
 
 Router provisioning secrets are journaled separately because staged passphrases
@@ -507,10 +543,14 @@ A changed transaction must be reviewed again.
   forwarding, firewall and route snapshot have been restored. The live link or
   gateway needed to recompute sharing is unavailable. Check the uplink, wait
   for reconciliation and verify a client can reach its destination.
-* Other failures keep the journal. An interface stop protects its own scope
-  and overlapping operations. Shared router state can still block every
-  network writer. Correct the reported problem, then explicitly retry. An
-  administrative shutdown that explicitly requests recovery may also retry.
+* A router that still cannot be restored ends its transaction in the
+  [degraded state](#tm-rec-210). The response lists the unresolved resources,
+  and other changes are accepted again.
+* A router stop remains when credentials were not restored, VPN ownership could
+  not be reconstructed, or storage failed. An interface failure also keeps its
+  journal, its scope and overlapping operations. Correct the reported problem,
+  then explicitly retry. An administrative shutdown that explicitly requests
+  recovery may also retry.
 * A missing or changed journal, conflicting ownership, another overlapping
   stop or an unknown commit outcome cannot be overridden. Never delete
   recovery records to clear a stop. If a response is lost, reload the list
@@ -548,6 +588,13 @@ A route that traffic-masq cannot prove it owns is preserved rather than deleted.
 The daemon can remain available in a degraded state. Inspect the conflicting
 route and its owner, correct the external configuration if appropriate, then
 retry recovery. Never delete an unrelated route solely to satisfy traffic-masq.
+
+### Missing WAN gateway at startup
+
+Saved Internet sharing needs an IPv4 default route on its exit. If the route is
+absent when the daemon starts, sharing is deferred and logged as a warning. The
+daemon starts, other services run, and sharing is applied when the route
+returns. Check the uplink address and gateway; no recovery record is involved.
 
 ### Missing router interfaces after successful recovery
 
@@ -631,6 +678,10 @@ tasks and leases; there is no vanished link state to replay. Once cleanup succee
 the pending transaction and its journal are retired. A returned adapter follows
 committed configuration, which remains editable while the device is absent.
 
+A router whose restoration hooks ran ends in the [degraded state](#tm-rec-210)
+instead of stopping. The following applies to interfaces, and to a router whose
+credentials, ownership reconstruction or storage failed.
+
 If actual restoration or ownership/storage cleanup fails, after the
 budget or attempt limit is exhausted the interface phase/router status becomes
 `recovery_required`. A later device event does **not** resume the stopped cycle.
@@ -700,8 +751,9 @@ Retries re-observe runtime state through the existing ownership-aware rollback
 paths. Independent subsystem rollback still collects failures; this phase does
 not introduce a durable per-step completion ledger or automatic acceptance of a
 partially restored network. The snapshot is retired only after restoration and
-its dependent credentials/ownership are settled, or an independent committed
-token proves rollback is obsolete. A cancelled commit write uses the existing
+its dependent credentials/ownership are settled, an independent committed
+token proves rollback is obsolete, or a router's unresolved ownership has been
+moved to its durable [degraded record](#tm-rec-210). A cancelled commit write uses the existing
 `commit_indeterminate` fence rather than guessing its outcome.
 
 Forward recovery into a replacement configuration, transfer to external

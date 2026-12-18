@@ -1313,7 +1313,8 @@ async fn separate_recovery_restores_router_then_interfaces_without_merging_journ
                 result,
                 Response::RouterRolledBack
                     | Response::RouterCancelled {
-                        sharing_deferred: false
+                        sharing_deferred: false,
+                        ..
                     }
             ),
             "{result:?}"
@@ -1349,4 +1350,57 @@ async fn separate_recovery_restores_router_then_interfaces_without_merging_journ
             Response::RouterCommitted { .. }
         ));
     }
+}
+
+#[tokio::test]
+async fn degraded_router_is_reported_without_blocking_unrelated_requests() {
+    let (service, directory) = router_enabled_service().await;
+    let root = directory.path();
+    let Response::RouterTransactionPending { token, .. } = service
+        .dispatch(Request::RouterApply {
+            proposal: router_proposal().into(),
+        })
+        .await
+    else {
+        panic!("router apply failed")
+    };
+    let router = service.router.as_ref().unwrap();
+    router.rollback_with_token(&token).await.unwrap();
+    // A record left by an earlier daemon session, as its rollback writes it.
+    std::fs::write(
+        root.join("router-degraded.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "version": 1, "token": token, "owned": [], "interfaces": [],
+            "vpn_hops": [], "unresolved": ["routes: foreign route conflict"]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    router.recover().await.unwrap();
+
+    let Response::RouterStatus {
+        coordinator_status,
+        recovery: Some(notice),
+        ..
+    } = service.dispatch(Request::RouterStatus).await
+    else {
+        panic!("degraded state must be reported")
+    };
+    assert_eq!(coordinator_status, CoordinatorStatus::Idle);
+    assert_eq!(notice.recovery_code, "TM-REC-210");
+    assert_eq!(notice.operator_action, "await_repair");
+    assert_eq!(notice.failures, ["routes: foreign route conflict"]);
+
+    let response = service
+        .dispatch(Request::RouterApply {
+            proposal: router_proposal().into(),
+        })
+        .await;
+    let Response::RouterTransactionPending { token, .. } = response else {
+        panic!("a degraded router must accept a new change: {response:?}")
+    };
+    assert!(matches!(
+        service.dispatch(Request::RouterCommit { token }).await,
+        Response::RouterCommitted { .. }
+    ));
 }

@@ -1,11 +1,14 @@
 pub use traffic_masq_protocol::CoordinatorStatus;
 
+mod degraded;
 mod scope;
+
+pub(crate) use degraded::RollbackDegraded;
 
 use crate::core::mutation::NetworkMutationGate;
 use crate::core::recovery_control;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock as StdRwLock};
+use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
@@ -91,6 +94,9 @@ pub struct CoordinatorView {
     pub cleanup_pending: bool,
     pub token: Option<String>,
     pub rollback_failures: Vec<String>,
+    /// Resources an ended transaction could not restore. They do not block
+    /// other work; committed intent is being repaired.
+    pub degraded: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,6 +164,25 @@ struct ApplyRegistration {
     state: OwnedMutexGuard<CoordinatorState>,
 }
 
+/// How an ended rollback left the router.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct RollbackOutcome {
+    pub(crate) sharing_deferred: bool,
+    /// Empty when the whole snapshot was restored.
+    pub(crate) unresolved: Vec<String>,
+}
+
+impl RollbackOutcome {
+    /// For callers that promise a complete restoration.
+    fn complete(self) -> Result<()> {
+        if self.unresolved.is_empty() {
+            Ok(())
+        } else {
+            Err(RollbackDegraded(self.unresolved).into())
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RollbackTrigger {
     ForceCancel,
@@ -192,6 +217,10 @@ struct Inner {
     timeout_mutation_gate: StdRwLock<Option<Arc<NetworkMutationGate>>>,
     idle_epoch: watch::Sender<u64>,
     last_applied_revision: StdRwLock<Option<u64>>,
+    /// Hooks left unresolved by the current restoration. `None` until its
+    /// prerequisites hold, empty while hooks are running.
+    restoration: StdMutex<Option<Vec<String>>>,
+    degraded: StdMutex<Option<degraded::Degraded>>,
 }
 
 /// Router mutations are internal to the control service and daemon lifecycle.
@@ -236,6 +265,8 @@ impl RouterTransactionCoordinator {
                 timeout_mutation_gate: StdRwLock::new(None),
                 idle_epoch: watch::channel(0).0,
                 last_applied_revision: StdRwLock::new(None),
+                restoration: StdMutex::new(None),
+                degraded: StdMutex::new(None),
             }),
         }
     }
@@ -401,6 +432,10 @@ impl RouterTransactionCoordinator {
                 .await;
             if !failures.is_empty() {
                 let recovery = failures.join("; ");
+                let ended = self
+                    .settle_degraded(&token, &current_snapshot, plan.candidate.desired())
+                    .await
+                    .is_some();
                 let apply_error = RouterApplyError {
                     original: error
                         .downcast_ref::<RouterApplyError>()
@@ -408,6 +443,13 @@ impl RouterTransactionCoordinator {
                         .unwrap_or_else(|| format!("{error:#}")),
                     rollback_failures: failures.clone(),
                 };
+                if ended {
+                    self.transition(&mut state, CoordinatorState::Idle);
+                    self.notify_idle();
+                    return Err(anyhow::Error::new(apply_error).context(format!(
+                        "router change failed and rollback is incomplete; saved configuration will be repaired: {recovery}"
+                    )));
+                }
                 self.transition(
                     &mut state,
                     CoordinatorState::RollbackFailed(RollbackFailure {
@@ -539,8 +581,18 @@ impl RouterTransactionCoordinator {
         self.repair_inner(desired, false).await
     }
 
+    /// Full repair at daemon start. A missing link or gateway cannot be supplied
+    /// by a rewrite, so leave it to convergence without opening a transaction.
+    pub(crate) async fn repair_at_startup(&self, desired: RouterDesired) -> Result<()> {
+        self.inner.manager.check_dataplane_repair(&desired).await?;
+        self.repair(desired).await
+    }
+
     /// Repair committed routing and firewall state without a full subsystem reconfiguration.
     pub(crate) async fn reconcile_dataplane(&self, desired: RouterDesired) -> Result<()> {
+        if self.degraded().is_some() {
+            return self.repair_degraded(desired).await;
+        }
         self.repair_inner(desired, true).await
     }
 
@@ -680,7 +732,12 @@ impl RouterTransactionCoordinator {
         };
         if let Err(error) = result {
             let failures = self.rollback_snapshot(&token, &snapshot, false, None).await;
-            if !failures.is_empty() {
+            if !failures.is_empty()
+                && self
+                    .settle_degraded(&token, &snapshot, candidate.desired())
+                    .await
+                    .is_none()
+            {
                 self.transition(
                     &mut state,
                     CoordinatorState::RollbackFailed(RollbackFailure {
@@ -729,11 +786,14 @@ impl RouterTransactionCoordinator {
             );
             return Err(error);
         }
-        if let Some(revision) = verified_revision {
-            self.record_applied_revision(revision);
-        }
         self.transition(&mut state, CoordinatorState::Idle);
         self.notify_idle();
+        if let Some(revision) = verified_revision {
+            self.record_applied_revision(revision);
+            if !dataplane_only {
+                self.resolve_degraded(&candidate).await?;
+            }
+        }
         Ok(())
     }
 
@@ -788,7 +848,9 @@ impl RouterTransactionCoordinator {
             .iter()
             .map(|entry| entry.name.clone())
             .collect();
+        let owned = self.with_degraded_scope(owned);
         self.inner.manager.retain_router_interfaces(&owned).await;
+        self.expedite_degraded_repair();
 
         // Commit proof owns the new credentials. Cleanup is housekeeping and
         // cannot turn a durably committed transaction into a failed commit.
@@ -849,6 +911,7 @@ impl RouterTransactionCoordinator {
             cleanup_pending: false,
             token,
             rollback_failures,
+            degraded: None,
         }
     }
 
@@ -879,6 +942,7 @@ impl RouterTransactionCoordinator {
                 .expect("state directory"),
         );
         view.cleanup_pending = self.recovery().cleanup_pending(&self.inner.journal);
+        view.degraded = self.degraded();
         if view.token.is_some() {
             if self.recovery().stopped(&self.inner.journal) {
                 view.phase = RouterPhase::RecoveryRequired;
@@ -897,16 +961,22 @@ impl RouterTransactionCoordinator {
     /// Restore the pending snapshot only when its token matches the supplied token.
     pub(crate) async fn rollback_with_token(&self, token: &str) -> Result<()> {
         self.finish_recovery(token, RollbackTrigger::Manual)
-            .await
-            .map(|_| ())
+            .await?
+            .complete()
     }
 
-    pub(crate) async fn force_cancel(&self, token: &str) -> Result<bool> {
+    /// Make one final restoration attempt and end the transaction either way,
+    /// unless credentials, ownership reconstruction or storage are unresolved.
+    pub(crate) async fn force_cancel(&self, token: &str) -> Result<RollbackOutcome> {
         self.finish_recovery(token, RollbackTrigger::ForceCancel)
             .await
     }
 
-    async fn finish_recovery(&self, token: &str, trigger: RollbackTrigger) -> Result<bool> {
+    async fn finish_recovery(
+        &self,
+        token: &str,
+        trigger: RollbackTrigger,
+    ) -> Result<RollbackOutcome> {
         let mut state = self.inner.state.lock().await;
         let expected = match &*state {
             CoordinatorState::Pending(pending) => &pending.token,
@@ -985,7 +1055,7 @@ impl RouterTransactionCoordinator {
         &self,
         state: &mut CoordinatorState,
         trigger: RollbackTrigger,
-    ) -> Result<bool> {
+    ) -> Result<RollbackOutcome> {
         self.recovery().check_commit(
             self.inner
                 .overrides
@@ -1053,7 +1123,7 @@ impl RouterTransactionCoordinator {
             ) {
                 Err(NoPendingTransactionError.into())
             } else {
-                Ok(false)
+                Ok(RollbackOutcome::default())
             };
         }
         let journal_exists = match crate::atomic_file::regular_file_exists(&self.inner.journal) {
@@ -1103,9 +1173,21 @@ impl RouterTransactionCoordinator {
                 if trigger == RollbackTrigger::Timeout {
                     tracing::warn!("router transaction automatically rolled back after timeout");
                 }
-                Ok(deferred)
+                Ok(RollbackOutcome {
+                    sharing_deferred: deferred,
+                    unresolved: Vec::new(),
+                })
             }
             Err(error) => {
+                let attempted = recovery_desired.as_ref().unwrap_or(candidate.desired());
+                if let Some(unresolved) = self.settle_degraded(&token, &snapshot, attempted).await {
+                    self.transition(state, CoordinatorState::Idle);
+                    self.notify_idle();
+                    return Ok(RollbackOutcome {
+                        sharing_deferred: false,
+                        unresolved,
+                    });
+                }
                 let message = format!("{error:#}");
                 let failures = vec![message.clone()];
                 self.transition(
@@ -1144,6 +1226,8 @@ impl RouterTransactionCoordinator {
         recovery_desired: Option<&RouterDesired>,
         final_pass: bool,
     ) -> Result<bool> {
+        let ledger = &self.inner.restoration;
+        *ledger.lock().expect("restoration ledger lock") = None;
         self.recovery()
             .run_with_gateway_probe(
                 &self.inner.journal,
@@ -1166,7 +1250,13 @@ impl RouterTransactionCoordinator {
                             })?;
                     }
                     if probe_gateway {
-                        self.inner.manager.probe_gateway(snapshot).await?;
+                        if let Err(error) = self.inner.manager.probe_gateway(snapshot).await {
+                            // An earlier attempt of this session restored the
+                            // snapshot; only derived sharing is unresolved.
+                            *ledger.lock().expect("restoration ledger lock") =
+                                Some(vec![format!("{error:#}")]);
+                            return Err(error);
+                        }
                     }
                     if let Some(desired) = recovery_desired {
                         self.inner
@@ -1181,12 +1271,11 @@ impl RouterTransactionCoordinator {
                         .restore(Some(token))
                         .await
                         .context("failed to restore provisioning secrets")?;
-                    let deferred = if final_pass {
-                        self.inner.manager.cancel_to_snapshot(snapshot).await?
-                    } else {
-                        self.inner.manager.rollback_to_classified(snapshot).await?;
-                        false
-                    };
+                    *ledger.lock().expect("restoration ledger lock") = Some(Vec::new());
+                    let (errors, deferred) = self.inner.manager.restore(snapshot, final_pass).await;
+                    *ledger.lock().expect("restoration ledger lock") = (!errors.is_empty())
+                        .then(|| errors.iter().map(|error| format!("{error:#}")).collect());
+                    RouterManager::restoration_result(errors)?;
                     if restored {
                         secrets.finish(Some(token)).await?;
                     }
@@ -1203,16 +1292,16 @@ impl RouterTransactionCoordinator {
     pub(crate) async fn rollback_for_shutdown(&self) -> Result<()> {
         let mut state = self.inner.state.lock().await;
         self.rollback_locked(&mut state, RollbackTrigger::Shutdown)
-            .await
-            .map(|_| ())
+            .await?
+            .complete()
     }
 
     /// Explicit stop retries pending recovery but still respects durable commit proof.
     pub(crate) async fn cancel_pending_for_shutdown(&self) -> Result<()> {
         let mut state = self.inner.state.lock().await;
         self.rollback_locked(&mut state, RollbackTrigger::AdministrativeShutdown)
-            .await
-            .map(|_| ())
+            .await?
+            .complete()
     }
 
     async fn retain_committed_router_interfaces(&self) -> Result<()> {
@@ -1227,6 +1316,7 @@ impl RouterTransactionCoordinator {
             .iter()
             .map(|entry| entry.name.clone())
             .collect::<Vec<_>>();
+        let owned = self.with_degraded_scope(owned);
         self.inner.manager.retain_router_interfaces(&owned).await;
         Ok(())
     }
@@ -1243,6 +1333,7 @@ impl RouterTransactionCoordinator {
             .iter()
             .map(|entry| entry.name.clone())
             .collect::<Vec<_>>();
+        let owned = self.with_degraded_scope(owned);
         self.inner.manager.retain_router_interfaces(&owned).await;
         Ok(())
     }
@@ -1392,6 +1483,9 @@ impl RouterTransactionCoordinator {
             )
             .detail("symlink_allowed", false)
         };
+        self.load_degraded()
+            .await
+            .context("cannot load the degraded router record")?;
         if !crate::atomic_file::regular_file_exists(&self.inner.journal)
             .with_context(journal_access_diagnostic)?
         {
@@ -1512,6 +1606,14 @@ impl RouterTransactionCoordinator {
             .committed_router_transaction
             .as_deref()
             == Some(journal.token.as_str());
+        if !committed && self.degraded_covers(&journal.token) {
+            // The process ended between recording the outcome and retiring
+            // this journal. Its hooks must not be replayed.
+            self.retire_into_degraded(&journal.token).await?;
+            self.transition(&mut state, CoordinatorState::Idle);
+            self.notify_idle();
+            return Ok(false);
+        }
         if !committed {
             let candidate = self
                 .inner

@@ -18,6 +18,7 @@ use crate::firewall::{RouterDataplanePlan, RouterDataplaneSnapshot};
 use super::*;
 use crate::wifi::PassphraseStore;
 
+mod degraded;
 mod recovery_chain;
 
 fn output_interface(address: &str, pool_start: u8, pool_end: u8) -> InterfaceConfig {
@@ -102,6 +103,7 @@ struct FakeSubsystems {
     prepare_fail: std::sync::atomic::AtomicBool,
     prepare_attempts: std::sync::atomic::AtomicUsize,
     missing_gateway: std::sync::atomic::AtomicBool,
+    routes_unhealthy: std::sync::atomic::AtomicBool,
     drifted: StdMutex<bool>,
     retained: StdMutex<Vec<Vec<String>>>,
     rollback_secret: StdMutex<Option<std::path::PathBuf>>,
@@ -125,6 +127,7 @@ impl FakeSubsystems {
             prepare_fail: std::sync::atomic::AtomicBool::new(false),
             prepare_attempts: std::sync::atomic::AtomicUsize::new(0),
             missing_gateway: Default::default(),
+            routes_unhealthy: Default::default(),
             drifted: StdMutex::new(false),
             retained: StdMutex::new(Vec::new()),
             rollback_secret: StdMutex::new(None),
@@ -357,6 +360,9 @@ impl RouterSubsystems for FakeSubsystems {
         self.record("health_interfaces")
     }
     async fn health_routes(&self, _: &crate::core::router::RouterDesired) -> Result<()> {
+        if self.routes_unhealthy.load(Ordering::SeqCst) {
+            anyhow::bail!("owned routes are missing");
+        }
         self.record("health_routes")
     }
     async fn health_dhcp(&self, _: &crate::core::router::RouterDesired) -> Result<()> {
@@ -730,6 +736,8 @@ async fn write_journal_creates_missing_parent_directory() {
             timeout_mutation_gate: StdRwLock::new(None),
             idle_epoch: watch::channel(0).0,
             last_applied_revision: StdRwLock::new(None),
+            restoration: Default::default(),
+            degraded: Default::default(),
         }),
     };
 
@@ -1777,10 +1785,10 @@ async fn exercise_exhausted_router_shutdown(force: bool) {
         .unwrap();
     let token = coordinator.apply(plan).await.unwrap();
     coordinator.inner.timer_epoch.fetch_add(1, Ordering::SeqCst);
+    // A storage failure keeps the hard stop; other causes end as degraded.
     fake.fail_rollback("rollback_routes");
-    for _ in 0..recovery_control::MAX_ATTEMPTS {
-        coordinator.rollback_timeout_fired(&token).await;
-    }
+    *fake.rollback_failure_kind.lock().unwrap() = Some(recovery_control::FailureKind::Storage);
+    assert!(!coordinator.rollback_timeout_fired(&token).await);
     assert_eq!(
         coordinator.status().await,
         CoordinatorStatus::RecoveryRequired
@@ -1790,8 +1798,8 @@ async fn exercise_exhausted_router_shutdown(force: bool) {
             .recovery()
             .progress(&coordinator.inner.journal)
             .unwrap()
-            .attempts,
-        recovery_control::MAX_ATTEMPTS
+            .failure_kind,
+        recovery_control::FailureKind::Storage
     );
     let before = fake.events();
     assert!(!coordinator.rollback_timeout_fired(&token).await);
@@ -2249,7 +2257,7 @@ async fn operator_cancel_failure_retains_recovery_until_explicit_retry() {
         .unwrap();
     fake.pause_apply.store(true, Ordering::SeqCst);
     fake.fail_rollback("rollback_routes");
-    *fake.rollback_failure_kind.lock().unwrap() = Some(recovery_control::FailureKind::Conflict);
+    *fake.rollback_failure_kind.lock().unwrap() = Some(recovery_control::FailureKind::Storage);
     let (cancel, cancelled) = tokio::sync::watch::channel(false);
     let worker = coordinator.clone();
     let applying = tokio::spawn(async move {
@@ -2393,7 +2401,7 @@ async fn gateway_wait_manual_retry_rechecks_owners_even_before_budget_expires() 
 }
 
 #[tokio::test]
-async fn gateway_wait_exhausts_budget_and_force_cancel_rechecks_all_owners() {
+async fn gateway_wait_exhausts_budget_then_ends_without_blocking_the_router() {
     let (fake, restored, _, _directory, _) = sharing_fixture().await;
     fake.missing_gateway.store(true, Ordering::SeqCst);
     recover_before_manual_timer_ticks(&restored).await;
@@ -2401,13 +2409,13 @@ async fn gateway_wait_exhausts_budget_and_force_cancel_rechecks_all_owners() {
     assert!(restored.rollback_timeout_fired("sharing-restart").await);
     assert!(!restored.rollback_timeout_fired("sharing-restart").await);
     assert_eq!(&fake.events()[before..], &["check_restored_sharing"; 2]);
-    assert!(restored.recovery().stopped(&restored.inner.journal));
-    fake.fail_rollback("rollback_routes");
-    assert!(restored.force_cancel("sharing-restart").await.is_err());
-    assert!(restored.inner.journal.exists());
-    *fake.rollback_fail.lock().unwrap() = None;
-    assert!(restored.force_cancel("sharing-restart").await.unwrap());
+    assert_eq!(restored.status().await, CoordinatorStatus::Idle);
     assert!(!restored.inner.journal.exists());
+    assert!(restored.degraded().unwrap()[0].contains("waiting for the WAN gateway"));
+    assert!(restored
+        .recovery()
+        .check_scope(restored.inner.journal.parent().unwrap(), None)
+        .is_ok());
 }
 
 #[tokio::test]
@@ -2431,7 +2439,9 @@ async fn gateway_wait_does_not_survive_restart_or_hide_an_owner_failure() {
     assert!(fake.events()[before..]
         .iter()
         .any(|e| e == "rollback_routes"));
-    assert!(restarted.inner.journal.exists());
+    // The budget is spent: the transaction ends and names the failed owner.
+    assert!(!restarted.inner.journal.exists());
+    assert!(restarted.degraded().unwrap()[0].contains("rollback_routes"));
 }
 
 async fn sharing_restart(force: bool) {
@@ -2469,6 +2479,7 @@ async fn sharing_restart(force: bool) {
     if force {
         fake.missing_gateway.store(true, Ordering::SeqCst);
         fake.fail_rollback("rollback_routes");
+        *fake.rollback_failure_kind.lock().unwrap() = Some(recovery_control::FailureKind::Storage);
         assert!(restored.force_cancel("sharing-restart").await.is_err());
         assert!(restored.inner.journal.exists());
         assert!(restored.recovery().stopped(&restored.inner.journal));
@@ -2487,7 +2498,13 @@ async fn sharing_restart(force: bool) {
         );
         assert!(recovered.recover().await.is_err());
         assert_eq!(before, fake.events());
-        assert!(recovered.force_cancel("sharing-restart").await.unwrap());
+        assert!(
+            recovered
+                .force_cancel("sharing-restart")
+                .await
+                .unwrap()
+                .sharing_deferred
+        );
         assert_eq!(recovered.status().await, CoordinatorStatus::Idle);
         assert!(!recovered.inner.journal.exists());
         assert_eq!(reopened_again.committed_revision().await, 0);

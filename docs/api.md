@@ -29,7 +29,13 @@ interrupted via `cancel_operation`. Older daemons reject the new commands.
 Clients must refresh pending state on errors or lost responses.
 
 Successful router cancellation returns `router_cancelled` with a boolean
-`sharing_deferred`. A true value means the captured state was restored and
+`sharing_deferred`, and `unresolved` when some resources could not be restored.
+A nonempty `unresolved` list means the transaction ended in the
+[degraded state](recovery.md#tm-rec-210); it is not a completed restoration. A
+failed `router_rollback` that ends this way returns `rollback_failed` with the
+same details, after which no transaction is pending. While degraded,
+`router_status` is `idle` with a `TM-REC-210` recovery notice.
+A true `sharing_deferred` value means the captured state was restored and
 recomputation of sharing routes awaits a link or route. Successful interface
 cancellation returns `network_change_rolled_back`. An error is never evidence
 of successful cancellation. See the [recovery runbook](recovery.md#force-cancellation-after-rollback-failure).
