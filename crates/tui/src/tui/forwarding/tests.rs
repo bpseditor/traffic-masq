@@ -171,6 +171,7 @@ fn interface_status(
     has_default_route: bool,
 ) -> traffic_masq_protocol::InterfaceStatusView {
     traffic_masq_protocol::InterfaceStatusView {
+        restoring: None,
         owned_ipv4_addresses: None,
         interface: traffic_masq_protocol::NetworkInterfaceView {
             index: 1,

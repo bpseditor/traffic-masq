@@ -37,7 +37,11 @@ same details, after which no transaction is pending. While degraded,
 `router_status` is `idle` with a `TM-REC-210` recovery notice.
 A true `sharing_deferred` value means the captured state was restored and
 recomputation of sharing routes awaits a link or route. Successful interface
-cancellation returns `network_change_rolled_back`. An error is never evidence
+cancellation returns `network_change_rolled_back`. An interface rollback or
+cancellation that could not restore everything returns `network_change_released`
+with the cause in `change.last_error`: the token is no longer valid, nothing is
+blocked, and the daemon keeps restoring the interface. Interface status carries
+that cause in the optional `restoring` field until it finishes. An error is never evidence
 of successful cancellation. See the [recovery runbook](recovery.md#force-cancellation-after-rollback-failure).
 
 ## Typed control endpoint

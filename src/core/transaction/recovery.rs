@@ -198,6 +198,8 @@ async fn recover_interface_journals(
             continue;
         }
         let path = store.directory().join(format!("{name}.json"));
+        // Set once the snapshot is valid and its credentials are in place.
+        let replayable = std::sync::Mutex::new(None);
         let result: Result<()> = async {
             let bytes = store.read(&name)?.ok_or_else(|| {
                 anyhow::anyhow!("recovery journal disappeared before restoration")
@@ -238,6 +240,8 @@ async fn recover_interface_journals(
                     if let Some(secret) = &record.secret {
                         secret.restore(state_dir, &name)?;
                     }
+                    *replayable.lock().expect("interface recovery record") =
+                        Some((record.token.clone(), record.snapshot.clone()));
                     crate::wifi::lifecycle::stop_recorded_interface(
                         state_dir,
                         wifi_runtime_dirs,
@@ -252,6 +256,23 @@ async fn recover_interface_journals(
             .await
         }
         .await;
+        let replayable = replayable.into_inner().expect("interface recovery record");
+        if let (Err(error), Some((token, snapshot))) = (&result, replayable) {
+            if super::convergence::can_hand_over(recovery, &path) {
+                let store = super::journal::InterfaceJournalStore::new(state_dir, recovery.clone());
+                match store
+                    .hand_over(&token, &snapshot, format!("{error:#}"))
+                    .await
+                {
+                    Ok(()) => {
+                        recovery.unblock_interface(state_dir, &name);
+                        continue;
+                    }
+                    Err(error) => tracing::error!(interface = %name, error = %format!("{error:#}"),
+                        "cannot hand interface restoration over; scope stays blocked"),
+                }
+            }
+        }
         match result {
             Ok(()) => recovery.unblock_interface(state_dir, &name),
             Err(error) => recovery.block_interface(

@@ -827,6 +827,7 @@ async fn wifi_profiles_menu_shows_management_and_create_new() {
 #[test]
 fn unconfigured_radio_never_defaults_to_ap_and_role_mapping_is_strict() {
     let status = InterfaceStatus {
+        restoring: None,
         owned_ipv4_addresses: None,
         interface: traffic_masq_protocol::NetworkInterfaceView {
             index: 1,

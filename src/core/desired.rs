@@ -434,6 +434,12 @@ impl DesiredNetworkState {
                 || snapshot.interfaces.contains_key(name)
         });
         for (interface, pending) in tentative.iter() {
+            // Saved configuration may have moved on since the rollback ended.
+            if effective.network.interfaces.contains_key(interface)
+                && self.restoring_in_background(interface)
+            {
+                continue;
+            }
             effective
                 .network
                 .interfaces
@@ -550,9 +556,21 @@ impl DesiredNetworkState {
             .map(|entry| (entry.token.clone(), entry.diagnostic.clone()))
     }
 
+    fn restoring_in_background(&self, interface: &str) -> bool {
+        self.recovery()
+            .interface_restoration(self.state_dir(), interface)
+            .is_some()
+    }
+
     /// Report whether any proposal or restoration still awaits completion.
     pub async fn has_pending(&self) -> bool {
-        !self.tentative.lock().await.is_empty()
+        // An ended rollback is repaired like any other drift and must not
+        // suspend unrelated convergence.
+        self.tentative
+            .lock()
+            .await
+            .keys()
+            .any(|name| !self.restoring_in_background(name))
     }
 
     /// Return the effective committed interface configuration, excluding tentative changes.

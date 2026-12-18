@@ -2380,6 +2380,7 @@ async fn load_direct_dashboard(network: Option<&RtnetlinkNetworkProvider>) -> Da
     for interface in interfaces {
         match network.list_ipv4_addresses(&interface.name).await {
             Ok(ipv4_addresses) => statuses.push(InterfaceStatus {
+                restoring: None,
                 owned_ipv4_addresses: None,
                 has_default_route: routes.iter().any(|route| {
                     route.destination.prefix_len() == 0

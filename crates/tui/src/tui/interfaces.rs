@@ -2294,10 +2294,24 @@ pub(super) async fn finish_pending(
                 super::forwarding::quick_sharing(app, client, radio, input).await;
             }
         }
-        Ok(Response::NetworkChangeRolledBack { .. }) if !commit => {
+        Ok(
+            response @ (Response::NetworkChangeRolledBack { .. }
+            | Response::NetworkChangeReleased { .. }),
+        ) if !commit => {
             app.guide.role_token = None;
             app.guide.quick_pending = None;
-            app.push_message(LogLevel::Info, "Network change rolled back");
+            if let Response::NetworkChangeReleased { change } = response {
+                app.push_message(
+                    LogLevel::Warn,
+                    format!(
+                        "Change on {} withdrawn, but not fully restored. The daemon keeps restoring it: {}",
+                        change.interface,
+                        change.last_error.as_deref().unwrap_or("unknown cause")
+                    ),
+                );
+            } else {
+                app.push_message(LogLevel::Info, "Network change rolled back");
+            }
             app.dashboard
                 .pending_network_changes
                 .retain(|pending| pending.token != token);

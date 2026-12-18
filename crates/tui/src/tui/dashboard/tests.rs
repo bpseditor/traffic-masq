@@ -10,6 +10,7 @@ fn status(index: u32) -> InterfaceStatus {
             tx_bytes: 0,
             is_wireless: false,
         },
+        restoring: None,
         owned_ipv4_addresses: None,
         ipv4_addresses: vec![],
         has_default_route: false,

@@ -1183,6 +1183,69 @@ async fn rollback_publishes_restore_intent_even_when_secret_restore_fails() {
     assert!(manager.pending().await.is_empty());
 }
 
+/// A restart replays journaled credentials. Once a transaction has ended, the
+/// operator may save a new passphrase, so the old one must leave the journal.
+#[tokio::test]
+async fn handed_over_journal_cannot_replay_an_old_passphrase() {
+    let directory = tempdir().unwrap();
+    let store = PassphraseStore::for_role(directory.path(), WifiCredentialRole::Ap);
+    store
+        .set("test0", &WifiPassphrase::new("old-password").unwrap())
+        .unwrap();
+    let provider = fake_network();
+    let interfaces = InterfaceManager::new(provider, AddressOwnershipJournal::in_memory());
+    let manager = NetworkTransactionManager::new_detached(
+        interfaces.clone(),
+        Duration::from_secs(60),
+        desired_state(directory.path()).await,
+    );
+    let pending = manager
+        .apply(
+            "test0",
+            InterfaceChange {
+                config: &credential_config(WifiCredentialRole::Ap),
+                previous: None,
+                current_role: Some(InterfaceRole::Output),
+                allow_management_change: false,
+                passphrase: WifiPassphraseUpdate::Set(
+                    WifiPassphrase::new("candidate-password").unwrap(),
+                ),
+            },
+        )
+        .await
+        .unwrap();
+    let path = manager.journal_path("test0");
+    assert!(std::fs::read_to_string(&path)
+        .unwrap()
+        .contains("old-password"));
+    let snapshot = interfaces.snapshot("test0").await.unwrap();
+    manager
+        .journal_store()
+        .hand_over(&pending.token, &snapshot, "conflict".into())
+        .await
+        .unwrap();
+    assert!(!std::fs::read_to_string(&path)
+        .unwrap()
+        .contains("old-password"));
+    store
+        .set("test0", &WifiPassphrase::new("newer-password").unwrap())
+        .unwrap();
+    recover_interface_transactions(
+        &crate::core::recovery::RecoveryState::default(),
+        directory.path(),
+        &interfaces,
+        &crate::state::overrides::RuntimeOverrides::default(),
+        &wifi_runtime_dirs(),
+    )
+    .await
+    .unwrap();
+    assert!(!path.exists());
+    assert_eq!(
+        store.get("test0").unwrap().unwrap().expose(),
+        "newer-password"
+    );
+}
+
 /// A change the planner refuses never becomes a proposal: the converger
 /// would only refuse it again, once a second, with nobody listening.
 #[tokio::test]

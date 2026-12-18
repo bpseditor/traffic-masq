@@ -392,7 +392,11 @@ impl ControlService {
                             .lock()
                             .await
                             .remove(&token);
-                        Response::NetworkChangeRolledBack { change }
+                        if change.last_error.is_some() {
+                            Response::NetworkChangeReleased { change }
+                        } else {
+                            Response::NetworkChangeRolledBack { change }
+                        }
                     }
                     Err(error) => error_response(error),
                 }

@@ -121,6 +121,8 @@ pub struct InterfaceStatus {
     pub ipv4_addresses: Vec<Ipv4AddressInfo>,
     #[serde(default)]
     pub has_default_route: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restoring: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -196,6 +196,7 @@ mod tests {
                         protocol: None,
                     }]
                 },
+                restoring: None,
                 owned_ipv4_addresses: None,
                 has_default_route: !wireless,
             });
