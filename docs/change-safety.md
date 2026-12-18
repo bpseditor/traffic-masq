@@ -8,6 +8,11 @@ REST, control RPC and clients share the exhaustive `Request::policy()` in
 `crates/protocol/src/request_policy.rs`. Select authorization, mutation kind,
 recovery scope, pending-interface admission and request deadline there. Do not
 add a transport-specific exception to the dispatcher.
+Whether a writer may proceed at this moment is decided in
+[`src/core/admission.rs`](../src/core/admission.rs): one `Needs` rule per kind of
+writer, for requests and background work alike. Give a new background writer its
+own rule and a row in that module's test table. Do not combine recovery fences,
+coordinator status and pending changes at the call site.
 
 ## Admission and confirmation
 

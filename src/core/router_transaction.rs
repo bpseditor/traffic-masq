@@ -312,6 +312,10 @@ impl RouterTransactionCoordinator {
         })
     }
 
+    fn state_root(&self) -> &std::path::Path {
+        self.inner.journal.parent().expect("state directory")
+    }
+
     pub(crate) fn manager(&self) -> RouterManager {
         self.inner.manager.clone()
     }
@@ -336,14 +340,7 @@ impl RouterTransactionCoordinator {
     }
 
     async fn apply_inner(&self, plan: TransactionPlan) -> Result<String> {
-        self.recovery().check_scope(
-            self.inner
-                .overrides
-                .path()
-                .parent()
-                .expect("state directory"),
-            None,
-        )?;
+        self.recovery().check_scope(self.state_root(), None)?;
         let state = self.inner.state.clone().lock_owned().await;
         match &*state {
             CoordinatorState::Idle => {}
@@ -562,13 +559,7 @@ impl RouterTransactionCoordinator {
             matches!(*state, CoordinatorState::Idle),
             "router transaction owns provisioning secrets"
         );
-        self.recovery().check_commit(
-            self.inner
-                .overrides
-                .path()
-                .parent()
-                .expect("override state directory"),
-        )?;
+        self.recovery().check_commit(self.state_root())?;
         let secrets = self.provisioning_secrets();
         if secrets.restore(None).await? {
             secrets.finish(None).await?;
@@ -611,14 +602,7 @@ impl RouterTransactionCoordinator {
     }
 
     async fn cleanup_removed_dataplane_inner(&self, desired: &RouterDesired) -> Result<()> {
-        self.recovery().check_scope(
-            self.inner
-                .overrides
-                .path()
-                .parent()
-                .expect("state directory"),
-            None,
-        )?;
+        self.recovery().check_scope(self.state_root(), None)?;
         let state = self.inner.state.lock().await;
         match &*state {
             CoordinatorState::Idle => {}
@@ -642,14 +626,7 @@ impl RouterTransactionCoordinator {
     }
 
     async fn repair_inner(&self, desired: RouterDesired, dataplane_only: bool) -> Result<()> {
-        self.recovery().check_scope(
-            self.inner
-                .overrides
-                .path()
-                .parent()
-                .expect("state directory"),
-            None,
-        )?;
+        self.recovery().check_scope(self.state_root(), None)?;
         let state = self.inner.state.clone().lock_owned().await;
         match &*state {
             CoordinatorState::Idle => {}
@@ -801,13 +778,7 @@ impl RouterTransactionCoordinator {
     /// Persistence failure keeps the transaction pending; successful commit retires recovery state.
     pub(crate) async fn commit(&self, token: &str) -> Result<u64> {
         let mut state = self.inner.state.lock().await;
-        self.recovery().check_commit(
-            self.inner
-                .overrides
-                .path()
-                .parent()
-                .expect("state directory"),
-        )?;
+        self.recovery().check_commit(self.state_root())?;
         if self.recovery().progress(&self.inner.journal).is_some() {
             return Err(CoordinatorConflict::RollbackRecoveryRequired.into());
         }
@@ -1056,13 +1027,7 @@ impl RouterTransactionCoordinator {
         state: &mut CoordinatorState,
         trigger: RollbackTrigger,
     ) -> Result<RollbackOutcome> {
-        self.recovery().check_commit(
-            self.inner
-                .overrides
-                .path()
-                .parent()
-                .expect("state directory"),
-        )?;
+        self.recovery().check_commit(self.state_root())?;
         let manual = matches!(
             trigger,
             RollbackTrigger::Manual
@@ -1358,17 +1323,7 @@ impl RouterTransactionCoordinator {
         if epoch.is_some_and(|epoch| self.inner.timer_epoch.load(Ordering::SeqCst) != epoch) {
             return false;
         }
-        if self
-            .recovery()
-            .check_commit(
-                self.inner
-                    .overrides
-                    .path()
-                    .parent()
-                    .expect("state directory"),
-            )
-            .is_err()
-        {
+        if self.recovery().check_commit(self.state_root()).is_err() {
             return false;
         }
         match &*state {
@@ -1460,13 +1415,7 @@ impl RouterTransactionCoordinator {
 
     /// Restore an interrupted transaction before accepting control requests.
     pub(crate) async fn recover(&self) -> Result<bool> {
-        self.recovery().check_commit(
-            self.inner
-                .overrides
-                .path()
-                .parent()
-                .expect("state directory"),
-        )?;
+        self.recovery().check_commit(self.state_root())?;
         let mut state = self.inner.state.lock().await;
         let journal_access_diagnostic = || {
             crate::core::recovery::RecoveryDiagnostic::fatal(

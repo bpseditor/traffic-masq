@@ -510,53 +510,6 @@ impl RecoveryState {
             .collect()
     }
 
-    /// Interface recovery fences must not disable unrelated runtime supervision.
-    /// Unscoped journals (for example router transactions) still fence all writers.
-    pub(crate) fn check_global_runtime(&self, root: &Path) -> Result<()> {
-        let interfaces = root.join("interface-transactions");
-        for path in self.stopped_journals(root) {
-            if path.parent() != Some(interfaces.as_path()) {
-                anyhow::bail!("state=recovery_required; journal={}; automatic recovery stopped; explicit retry required", path.display());
-            }
-        }
-        Ok(())
-    }
-
-    pub fn check_runtime(&self, root: &Path, interface: Option<&str>) -> Result<()> {
-        self.check_runtime_except(root, interface, None)
-    }
-
-    pub fn check_runtime_except(
-        &self,
-        root: &Path,
-        interface: Option<&str>,
-        except: Option<&Path>,
-    ) -> Result<()> {
-        self.check_runtime_excluding(root, interface, except, &[])
-    }
-
-    pub(super) fn check_runtime_excluding(
-        &self,
-        root: &Path,
-        interface: Option<&str>,
-        except: Option<&Path>,
-        independent: &[PathBuf],
-    ) -> Result<()> {
-        for path in self.stopped_journals(root) {
-            if except == Some(path.as_path()) || independent.contains(&path) {
-                continue;
-            }
-            let scoped = path.parent() == Some(root.join("interface-transactions").as_path());
-            if !scoped
-                || interface.is_none()
-                || path.file_stem().and_then(|name| name.to_str()) == interface
-            {
-                anyhow::bail!("state=recovery_required; journal={}; automatic recovery stopped; explicit retry required", path.display());
-            }
-        }
-        Ok(())
-    }
-
     /// A scope decision cannot be based on a replaced journal or just a filename.
     pub(super) async fn verify_stopped_snapshot(&self, journal: &Path, bytes: &[u8]) -> Result<()> {
         let expected = Sha256::digest(bytes).to_vec();

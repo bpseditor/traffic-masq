@@ -418,7 +418,7 @@ impl ControlService {
         let Some(_) = &self.router else {
             return router_disabled();
         };
-        if !self.transactions.pending().await.is_empty() {
+        if self.has_pending_interface_transaction().await {
             return Response::RouterError {
                 detail: RouterErrorDetail::Other {
                     message: "an interface transaction is pending; commit or roll it back before starting a router transaction".to_owned(),
@@ -459,7 +459,7 @@ impl ControlService {
         let Some(router) = &self.router else {
             return router_disabled();
         };
-        if !self.transactions.pending().await.is_empty() {
+        if self.has_pending_interface_transaction().await {
             return Response::RouterError { detail: RouterErrorDetail::Other { message: "an interface transaction is pending; commit or roll it back before starting a router transaction".into() } };
         }
         let transaction_plan = match router.plan(candidate).await {
@@ -615,7 +615,7 @@ impl ControlService {
                 return provisioning_error(RouterProvisioningErrorDetail::RollbackRecoveryRequired);
             }
         }
-        if !self.transactions.pending().await.is_empty() {
+        if self.has_pending_interface_transaction().await {
             return provisioning_error(RouterProvisioningErrorDetail::Other {
                 message: "an interface transaction is pending; commit or roll it back before provisioning the router".to_owned(),
             });
@@ -778,7 +778,7 @@ impl ControlService {
         let Some(router) = &self.router else {
             return provisioning_error(RouterProvisioningErrorDetail::RouterDisabled);
         };
-        if !self.transactions.pending().await.is_empty() {
+        if self.has_pending_interface_transaction().await {
             return provisioning_error(RouterProvisioningErrorDetail::Other {
                 message: "an interface transaction is pending; commit or roll it back before repairing router state".to_owned(),
             });

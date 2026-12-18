@@ -1,4 +1,5 @@
 //! Saved-profile selection runs in the daemon, independently of API clients.
+use crate::core::admission::{Needs, Refusal};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -75,10 +76,6 @@ fn choose_profile<'a>(
 }
 
 impl ControlService {
-    async fn has_pending_interface_transaction(&self) -> bool {
-        !self.transactions.pending().await.is_empty()
-    }
-
     pub(crate) async fn autoconnect_wifi_once(&self) -> anyhow::Result<()> {
         crate::logging::operation::Operation::new("autoconnect", "connect_wifi")
             .scope(self.autoconnect_wifi_with_diagnostics())
@@ -110,37 +107,17 @@ impl ControlService {
             // eligibility only after admission: a queued pass must not act on
             // an association timeout superseded by a newer control operation.
             let _network_mutation = self.network_mutations.write().await;
-            if self
-                .overrides
-                .recovery()
-                .check_scope(&self.config.runtime.state_dir, Some(name))
-                .is_err()
+            match self
+                .write_admission()
+                .admit(Needs::wifi_autoconnect(name))
+                .await
             {
+                Ok(()) => {}
+                Err(refusal @ Refusal::CredentialsUnknown(_)) => return Err(refusal.into()),
+                Err(_) => continue,
+            }
+            if self.wifi_autoconnect.lock().await.suspended.contains(name) {
                 continue;
-            }
-            let secrets = crate::core::provisioning_secret_transaction::ProvisioningSecretTransactionStore::in_state_dir(
-                &self.config.runtime.state_dir, self.overrides.recovery().clone());
-            let committed_token = self.overrides.snapshot().await.committed_router_transaction;
-            if secrets
-                .unresolved_after_committed_cleanup(committed_token.as_deref())
-                .await?
-            {
-                continue;
-            }
-            {
-                let state = self.wifi_autoconnect.lock().await;
-                if state.suspended.contains(name) {
-                    continue;
-                }
-            }
-            if self.has_pending_interface_transaction().await {
-                continue;
-            }
-            if let Some(router) = &self.router {
-                if router.status().await != crate::core::router_transaction::CoordinatorStatus::Idle
-                {
-                    continue;
-                }
             }
             let effective = self.effective_config().await.map_err(anyhow::Error::msg)?;
             let Some(config) = effective.network.interfaces.get(name) else {

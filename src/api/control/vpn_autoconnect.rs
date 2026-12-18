@@ -186,13 +186,14 @@ impl ControlService {
         if state.exhausted {
             return Ok(());
         }
-        if !self.transactions.pending().await.is_empty() || self.router.is_none() {
+        if self.router.is_none()
+            || self
+                .write_admission()
+                .admit(crate::core::admission::Needs::vpn_autoconnect())
+                .await
+                .is_err()
+        {
             return Ok(());
-        }
-        if let Some(router) = &self.router {
-            if router.status().await != crate::core::router_transaction::CoordinatorStatus::Idle {
-                return Ok(());
-            }
         }
         if state.attempts >= settings.attempts {
             state.exhausted = true;
