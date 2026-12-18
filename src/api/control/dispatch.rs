@@ -1,8 +1,23 @@
 use super::interfaces::{interface_statuses, InterfaceChangeInput};
 use super::runtime::error_response;
 use super::*;
+use crate::core::admission::{Fence, InterfaceChanges, Needs, WriteAdmission};
 
 impl ControlService {
+    pub(super) fn write_admission(&self) -> WriteAdmission<'_> {
+        WriteAdmission {
+            root: &self.config.runtime.state_dir,
+            overrides: &self.overrides,
+            router: self.router.as_ref(),
+            interfaces: InterfaceChanges::Transactions(&self.transactions),
+        }
+    }
+
+    /// For handlers that answer with their own typed error.
+    pub(super) async fn has_pending_interface_transaction(&self) -> bool {
+        !self.transactions.pending().await.is_empty()
+    }
+
     /// Route a typed request to its handler while enforcing mutation and recovery gates.
     pub(super) async fn dispatch_inner(&self, request: Request) -> Response {
         let policy = request.policy();
@@ -51,93 +66,26 @@ impl ControlService {
                 }
                 _ => None,
             };
-            let admitted = match retry_journal {
+            let fence = match (&request, &retry_journal) {
+                (_, Some(journal)) => Fence::Retry {
+                    interface: scope,
+                    journal,
+                },
                 // The coordinator validates the exact retry scope against the
                 // pinned snapshot under its state lock and our execution gate.
-                None if matches!(
-                    &request,
-                    Request::RouterRollback { .. } | Request::ForceCancelRouter { .. }
-                ) =>
-                {
-                    self.overrides
-                        .recovery()
-                        .check_commit(&self.config.runtime.state_dir)
+                (Request::RouterRollback { .. } | Request::ForceCancelRouter { .. }, None) => {
+                    Fence::UnknownCommit
                 }
-                Some(path) => self.overrides.recovery().check_rollback_scope(
-                    &self.config.runtime.state_dir,
-                    scope,
-                    &path,
-                ),
-                None => self
-                    .overrides
-                    .recovery()
-                    .check_scope(&self.config.runtime.state_dir, scope),
+                _ => Fence::Scope(scope),
             };
-            if let Err(error) = admitted {
-                return Response::Error {
-                    message: format!("{error:#}"),
-                };
-            }
-        }
-        if policy.network_mutation() && !policy.provisioning_recovery {
-            if let Some(router) = &self.router {
-                // The provisioning-secret journal is an extra crash-recovery
-                // barrier only after the router coordinator itself is idle.
-                // Pending/RollbackFailed already serialize mutations and their
-                // request handlers provide the appropriate typed errors.
-                if router.status().await == CoordinatorStatus::Idle {
-                    let secrets = crate::core::provisioning_secret_transaction::ProvisioningSecretTransactionStore::in_state_dir(
-                        &self.config.runtime.state_dir, self.overrides.recovery().clone());
-                    let committed_token =
-                        self.overrides.snapshot().await.committed_router_transaction;
-                    match secrets
-                        .unresolved_after_committed_cleanup(committed_token.as_deref())
-                        .await
-                    {
-                        Ok(false) => {}
-                        Ok(true) => {
-                            return Response::Error {
-                                message: "router provisioning secret recovery is pending; roll back or commit the router transaction before starting another network mutation".to_owned(),
-                            };
-                        }
-                        Err(error) => {
-                            return Response::Error {
-                                message: format!(
-                                    "cannot verify router provisioning secret recovery state: {error:#}"
-                                ),
-                            };
-                        }
-                    }
-                }
-            }
-        }
-        if policy.direct_network_mutation() {
-            if policy.requires_idle_interfaces && !self.transactions.pending().await.is_empty() {
-                return Response::Error {
-                    message: "an interface transaction is pending; direct network mutations are blocked until it commits or rolls back".to_owned(),
-                };
-            }
-            if let Some(router) = &self.router {
-                match router.status().await {
-                    CoordinatorStatus::Idle => {}
-                    CoordinatorStatus::Pending => {
-                        return Response::Error {
-                            message: "a router transaction is pending; direct network mutations are blocked until it commits or rolls back".to_owned(),
-                        };
-                    }
-                    CoordinatorStatus::RecoveredButJournalCleanupPending => {
-                        return Response::Error {
-                            message: "kernel state recovered; journal housekeeping is pending and will retry automatically; overlapping mutations are temporarily blocked".to_owned(),
-                        };
-                    }
-                    CoordinatorStatus::RollbackFailed
-                    | CoordinatorStatus::RecoveryRequired
-                    | CoordinatorStatus::CommitIndeterminate => {
-                        return Response::Error {
-                            message: "router rollback recovery is required; direct network mutations are blocked until recovery completes".to_owned(),
-                        };
-                    }
-                }
+            let needs = Needs::request(
+                fence,
+                policy.provisioning_recovery,
+                policy.direct_network_mutation(),
+                policy.requires_idle_interfaces,
+            );
+            if let Err(refusal) = self.write_admission().admit(needs).await {
+                return error_response(refusal);
             }
         }
 

@@ -86,10 +86,6 @@ impl RouterTransactionCoordinator {
         self.inner.journal.with_file_name("router-degraded.json")
     }
 
-    fn state_root(&self) -> &std::path::Path {
-        self.inner.journal.parent().expect("state directory")
-    }
-
     fn set_degraded(&self, next: Option<Degraded>) {
         self.recovery()
             .set_router_degraded(self.state_root(), next.is_some());
