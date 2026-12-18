@@ -8,6 +8,7 @@ pub enum RecoveryAction {
     RestoreCoherentBackup,
     RetryRollback,
     AwaitCleanup,
+    AwaitRepair,
     UseCompatibleDaemon,
 }
 
@@ -20,6 +21,7 @@ impl RecoveryAction {
             Self::RestoreCoherentBackup => "restore_coherent_backup",
             Self::RetryRollback => "retry_rollback",
             Self::AwaitCleanup => "await_cleanup",
+            Self::AwaitRepair => "await_repair",
             Self::UseCompatibleDaemon => "use_compatible_daemon",
         }
     }
@@ -44,6 +46,9 @@ impl RecoveryAction {
             Self::AwaitCleanup => {
                 "preserve recovered state, repair storage access if needed, and wait for automatic journal cleanup"
             }
+            Self::AwaitRepair => {
+                "correct the reported conflict or apply a new configuration; the daemon keeps repairing toward saved configuration"
+            }
             Self::UseCompatibleDaemon => {
                 "use a daemon that supports the reported journal schema or restore one coherent state backup"
             }
@@ -62,6 +67,7 @@ impl std::str::FromStr for RecoveryAction {
             "restore_coherent_backup" => Self::RestoreCoherentBackup,
             "retry_rollback" => Self::RetryRollback,
             "await_cleanup" | "retry_cleanup" => Self::AwaitCleanup,
+            "await_repair" => Self::AwaitRepair,
             "use_compatible_daemon" => Self::UseCompatibleDaemon,
             _ => return Err(()),
         })

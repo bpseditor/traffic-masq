@@ -84,7 +84,12 @@ pub(super) fn current(app: &TuiApp) -> Option<Dialog> {
             lines: vec![
                 scope.into(),
                 "One final restore may interrupt your connection.".into(),
-                "Automatic retries stop if it fails. Unresolved resources stay locked for manual recovery.".into(),
+                if *screen == Screen::RouterPending {
+                    "If it fails, the change still ends and saved configuration is repaired in the background."
+                } else {
+                    "Automatic retries stop if it fails. Unresolved resources stay locked for manual recovery."
+                }
+                .into(),
                 "Saved configuration will not change. Esc goes back.".into(),
             ],
         });

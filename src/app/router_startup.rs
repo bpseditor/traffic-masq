@@ -75,7 +75,9 @@ where
                 );
             }
             if route_rollback.is_ok() {
-                if let Some(missing) = missing_router_dataplane_interface(&error) {
+                // The typed cause survives only when the dataplane restored its
+                // snapshot; a failed restoration must still stop startup.
+                let deferred = if let Some(missing) = missing_router_dataplane_interface(&error) {
                     tracing::warn!(
                         interface = %missing.interface,
                         role = %missing.role,
@@ -83,6 +85,18 @@ where
                         hint = "Check ip link; reconnect the adapter or update the interface name in router configuration. Retrying automatically when it appears.",
                         "router dataplane startup convergence is deferred until the interface appears; daemon startup will continue"
                     );
+                    true
+                } else if error.is::<crate::firewall::sharing::SharingUnavailable>() {
+                    tracing::warn!(
+                        error = %format!("{error:#}"),
+                        hint = "Check the uplink address, its gateway and default route. Retrying automatically when they appear.",
+                        "router dataplane startup convergence is deferred until sharing has a route; daemon startup will continue"
+                    );
+                    true
+                } else {
+                    false
+                };
+                if deferred {
                     return Ok(RouterRuntimeState {
                         routes,
                         route_snapshot,

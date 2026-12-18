@@ -23,6 +23,7 @@ pub enum RecoveryCode {
     RouterRollbackFailed,
     RouterJournalCleanupPending,
     CommitIndeterminate,
+    RouterDegraded,
     RestoreProvisioningSecrets,
     ValidProvisioningSecretSnapshot,
     SupportedProvisioningSecretSchema,
@@ -41,6 +42,7 @@ impl RecoveryCode {
         Self::RouterRollbackFailed,
         Self::RouterJournalCleanupPending,
         Self::CommitIndeterminate,
+        Self::RouterDegraded,
         Self::RestoreProvisioningSecrets,
         Self::ValidProvisioningSecretSnapshot,
         Self::SupportedProvisioningSecretSchema,
@@ -59,6 +61,7 @@ impl RecoveryCode {
             Self::RouterRollbackFailed => "TM-REC-207",
             Self::RouterJournalCleanupPending => "TM-REC-208",
             Self::CommitIndeterminate => "TM-REC-209",
+            Self::RouterDegraded => "TM-REC-210",
             Self::RestoreProvisioningSecrets => "TM-REC-301",
             Self::ValidProvisioningSecretSnapshot => "TM-REC-302",
             Self::SupportedProvisioningSecretSchema => "TM-REC-303",
@@ -78,6 +81,7 @@ impl RecoveryCode {
             "TM-REC-207" => Self::RouterRollbackFailed,
             "TM-REC-208" => Self::RouterJournalCleanupPending,
             "TM-REC-209" => Self::CommitIndeterminate,
+            "TM-REC-210" => Self::RouterDegraded,
             "TM-REC-301" => Self::RestoreProvisioningSecrets,
             "TM-REC-302" => Self::ValidProvisioningSecretSnapshot,
             "TM-REC-303" => Self::SupportedProvisioningSecretSchema,
@@ -98,6 +102,7 @@ impl RecoveryCode {
             Self::RouterRollbackFailed => "router_rollback_failed",
             Self::RouterJournalCleanupPending => "router_journal_cleanup_pending",
             Self::CommitIndeterminate => "commit_indeterminate",
+            Self::RouterDegraded => "router_degraded",
             Self::RestoreProvisioningSecrets => "restore_provisioning_secrets",
             Self::ValidProvisioningSecretSnapshot => "valid_provisioning_secret_snapshot",
             Self::SupportedProvisioningSecretSchema => "supported_provisioning_secret_schema",
@@ -111,6 +116,7 @@ impl RecoveryCode {
                 | Self::RouterRollbackFailed
                 | Self::RouterJournalCleanupPending
                 | Self::CommitIndeterminate
+                | Self::RouterDegraded
         )
     }
 
@@ -127,6 +133,7 @@ impl RecoveryCode {
             Self::RouterRollbackFailed => "docs/recovery.md#tm-rec-207",
             Self::RouterJournalCleanupPending => "docs/recovery.md#tm-rec-208",
             Self::CommitIndeterminate => "docs/recovery.md#tm-rec-209",
+            Self::RouterDegraded => "docs/recovery.md#tm-rec-210",
             Self::RestoreProvisioningSecrets => "docs/recovery.md#tm-rec-301",
             Self::ValidProvisioningSecretSnapshot => "docs/recovery.md#tm-rec-302",
             Self::SupportedProvisioningSecretSchema => "docs/recovery.md#tm-rec-303",
@@ -362,6 +369,7 @@ pub(super) struct RecoveryInner {
     blocked: Mutex<BTreeMap<PathBuf, BTreeMap<String, InterfaceBlock>>>,
     commits: Mutex<BTreeMap<PathBuf, String>>,
     settings: Mutex<BTreeMap<PathBuf, String>>,
+    degraded_routers: Mutex<std::collections::BTreeSet<PathBuf>>,
     pub(super) control: super::recovery_control::ControlState,
     address_locks: super::mutation::InterfaceMutationLocks,
 }
@@ -376,6 +384,7 @@ impl Default for RecoveryState {
                 blocked: Mutex::default(),
                 commits: Mutex::default(),
                 settings: Mutex::default(),
+                degraded_routers: Mutex::default(),
                 control: Default::default(),
                 address_locks: Default::default(),
             }),
@@ -390,6 +399,29 @@ impl RecoveryState {
     /// the control-plane gate while router apply waits for lease readiness.
     pub fn address_locks(&self) -> super::mutation::InterfaceMutationLocks {
         self.inner.address_locks.clone()
+    }
+
+    /// Shutdown must not replay baselines over a router with leftovers. This
+    /// is not an admission fence.
+    pub(crate) fn router_degraded(&self, root: &Path) -> bool {
+        self.inner
+            .degraded_routers
+            .lock()
+            .expect("degraded router registry")
+            .contains(root)
+    }
+
+    pub(crate) fn set_router_degraded(&self, root: &Path, degraded: bool) {
+        let mut roots = self
+            .inner
+            .degraded_routers
+            .lock()
+            .expect("degraded router registry");
+        if degraded {
+            roots.insert(root.to_owned());
+        } else {
+            roots.remove(root);
+        }
     }
 
     pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
@@ -1020,6 +1052,7 @@ mod tests {
                 ("TM-REC-207", "router_rollback_failed"),
                 ("TM-REC-208", "router_journal_cleanup_pending"),
                 ("TM-REC-209", "commit_indeterminate"),
+                ("TM-REC-210", "router_degraded"),
                 ("TM-REC-301", "restore_provisioning_secrets"),
                 ("TM-REC-302", "valid_provisioning_secret_snapshot"),
                 ("TM-REC-303", "supported_provisioning_secret_schema"),
@@ -1064,8 +1097,8 @@ mod tests {
             );
         }
 
-        assert_eq!(codes.len(), 14);
-        assert_eq!(invariants.len(), 14);
+        assert_eq!(codes.len(), 15);
+        assert_eq!(invariants.len(), 15);
         assert_eq!(RecoveryCode::from_code("TM-REC-999"), None);
     }
 
@@ -1078,6 +1111,7 @@ mod tests {
                     | RecoveryCode::RouterRollbackFailed
                     | RecoveryCode::RouterJournalCleanupPending
                     | RecoveryCode::CommitIndeterminate
+                    | RecoveryCode::RouterDegraded
             );
             assert_eq!(code.is_startup_blocking(), expected, "{code}");
         }

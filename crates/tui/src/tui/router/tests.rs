@@ -849,6 +849,30 @@ async fn failed_status_refresh_preserves_last_known_recovery() {
 }
 
 #[test]
+fn degraded_router_notice_is_visible_but_does_not_block_editing() {
+    let router = RouterData {
+        coordinator_status: Some(CoordinatorStatus::Idle),
+        recovery: Some(traffic_masq_protocol::RouterRecoveryNotice {
+            recovery_progress: None,
+            recovery_code: "TM-REC-210".into(),
+            invariant: "router_degraded".into(),
+            summary: "Rollback was incomplete.".into(),
+            blocked_operation: "none".into(),
+            operator_action: "await_repair".into(),
+            operator_guidance: String::new(),
+            runbook: "docs/recovery.md#tm-rec-210".into(),
+            failures: vec!["routes: conflict".into()],
+        }),
+        ..Default::default()
+    };
+    assert!(!router.recovery_blocks_mutations());
+    assert_ne!(
+        router_action_buttons(&router)[3].1,
+        "[Apply blocked: recovery]"
+    );
+}
+
+#[test]
 fn coordinator_status_blocks_mutations_without_structured_notice() {
     for status in [
         CoordinatorStatus::CommitIndeterminate,

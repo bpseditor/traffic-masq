@@ -167,7 +167,9 @@ impl RouterData {
     }
 
     pub(crate) fn recovery_blocks_mutations(&self) -> bool {
-        self.recovery.is_some()
+        self.recovery
+            .as_ref()
+            .is_some_and(|notice| notice.invariant != "router_degraded")
             || matches!(
                 self.coordinator_status,
                 Some(

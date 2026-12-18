@@ -420,7 +420,10 @@ impl ControlService {
                     return error_response("router disabled");
                 };
                 match router.force_cancel(&token).await {
-                    Ok(sharing_deferred) => Response::RouterCancelled { sharing_deferred },
+                    Ok(outcome) => Response::RouterCancelled {
+                        sharing_deferred: outcome.sharing_deferred,
+                        unresolved: outcome.unresolved,
+                    },
                     Err(error) => error_response(error),
                 }
             }
