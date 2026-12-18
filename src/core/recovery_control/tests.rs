@@ -248,7 +248,9 @@ async fn failed_control_write_is_visible_and_blocks_runtime() {
         .expect("write-ahead control persistence must fail");
     assert!(format!("{error:#}").contains("persistence is unconfirmed"));
     assert!(state.stopped(&path));
-    assert!(state.check_runtime(root.path(), Some("wan0")).is_err());
+    assert!(state
+        .check_runtime_excluding(root.path(), Some("wan0"), None, &[])
+        .is_err());
 }
 
 #[tokio::test]
@@ -379,7 +381,10 @@ async fn independent_session_loads_durable_stop_without_inheriting_cached_budget
         .await
         .unwrap_err();
     assert!(first.clone().stopped(&path));
-    assert!(first.clone().check_runtime(root.path(), None).is_err());
+    assert!(first
+        .clone()
+        .check_runtime_excluding(root.path(), None, None, &[])
+        .is_err());
     assert!(second.progress(&path).is_none());
     assert!(!second.stopped(&path));
     assert!(second.restore_stop(&path).await.unwrap());
@@ -404,16 +409,24 @@ async fn global_runtime_fence_ignores_only_interface_scoped_stops() {
         .stop(&interface, FailureKind::Transient, "rollback exhausted")
         .await
         .unwrap();
-    assert!(state.check_runtime(root.path(), None).is_err());
+    assert!(state
+        .check_runtime_excluding(root.path(), None, None, &[])
+        .is_err());
     assert!(state.check_global_runtime(root.path()).is_ok());
-    assert!(state.check_runtime(root.path(), Some("wlan0")).is_ok());
-    assert!(state.check_runtime(root.path(), Some("wlan1")).is_err());
+    assert!(state
+        .check_runtime_excluding(root.path(), Some("wlan0"), None, &[])
+        .is_ok());
+    assert!(state
+        .check_runtime_excluding(root.path(), Some("wlan1"), None, &[])
+        .is_err());
     state
         .stop(&router, FailureKind::Transient, "router rollback exhausted")
         .await
         .unwrap();
     assert!(state.check_global_runtime(root.path()).is_err());
-    assert!(state.check_runtime(root.path(), Some("wlan0")).is_err());
+    assert!(state
+        .check_runtime_excluding(root.path(), Some("wlan0"), None, &[])
+        .is_err());
 }
 
 #[tokio::test]

@@ -12,6 +12,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{self, MissedTickBehavior};
 
 use crate::config::{AppConfig, InterfaceConfig, VpnPolicyMode};
+use crate::core::admission::{Needs, WriteAdmission};
 use crate::core::desired::DesiredNetworkState;
 use crate::core::interface::InterfaceManager;
 use crate::core::mutation::NetworkMutationGate;
@@ -1330,13 +1331,10 @@ pub(super) fn spawn_runtime_network_reconcile_with_recovery_events(
                 // convergence alive for tentative interface state while
                 // preventing it from racing a direct mutation.
                 let _network_mutation = network_mutations.converge().await;
-                let router_busy = match &router {
-                    Some(router) => {
-                        router.status().await
-                            != crate::core::router_transaction::CoordinatorStatus::Idle
-                    }
-                    None => false,
-                };
+                let router_busy = WriteAdmission::background(&desired, router.as_ref())
+                    .admit(Needs::convergence())
+                    .await
+                    .is_err();
                 if router_busy {
                     (None, true, false)
                 } else {
@@ -1601,10 +1599,8 @@ pub(super) fn spawn_process_liveness_checks(
                     }
                     if let Ok((interface, pid)) = event {
                         let _network_mutation = network_mutations.execute().await;
-                        if desired.recovery().check_scope(&state_dir, Some(&interface)).is_err() { continue; }
-                        if let Some(router) = &router {
-                            if router.status().await != crate::core::router_transaction::CoordinatorStatus::Idle { continue; }
-                        }
+                        if WriteAdmission::background(&desired, router.as_ref())
+                            .admit(Needs::interface_event(&interface)).await.is_err() { continue; }
                         if let Some(wifi) = &wifi_client {
                             // Re-read status under the gate: queued events may belong to a
                             // replaced supplicant or precede a network transaction.
@@ -1634,15 +1630,9 @@ pub(super) fn spawn_process_liveness_checks(
                     // otherwise a DHCP/Wi-Fi readiness pass can replay state it
                     // observed just before a transaction converged.
                     let _network_mutation = network_mutations.execute().await;
-                    if desired.recovery().check_commit(&state_dir).is_err()
-                        || desired.recovery().check_global_runtime(&state_dir).is_err() { continue; }
-                    let router_busy = match &router {
-                        Some(router) => router.status().await
-                            != crate::core::router_transaction::CoordinatorStatus::Idle,
-                        None => false,
-                    };
-                    if router_busy {
-                        tracing::debug!("process liveness mutations suspended while a router transaction is pending recovery/confirmation");
+                    if let Err(refusal) = WriteAdmission::background(&desired, router.as_ref())
+                        .admit(Needs::process_liveness()).await {
+                        tracing::debug!(%refusal, "process liveness mutations suspended");
                         continue;
                     }
                     let config = match desired.effective().await {
@@ -1714,15 +1704,8 @@ pub(super) fn spawn_router_dataplane_integrity_checks(
                     // Take exclusive runtime execution so it cannot race interface
                     // convergence or another background repair pass.
                     let _network_mutation = network_mutations.execute().await;
-                    if desired.recovery().check_commit(desired.state_dir()).is_err() { continue; }
-                    let router_busy = match &router {
-                        Some(router) => router.status().await
-                            != crate::core::router_transaction::CoordinatorStatus::Idle,
-                        None => false,
-                    };
-                    if desired.has_pending().await || router_busy {
-                        continue;
-                    }
+                    if WriteAdmission::background(&desired, router.as_ref())
+                        .admit(Needs::router_audit()).await.is_err() { continue; }
                     let result = async {
                         let effective = desired.effective().await?;
                         let router_desired = RouterDesired::from_effective_config(&effective)?;

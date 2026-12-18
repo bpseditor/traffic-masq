@@ -103,6 +103,10 @@ impl DesiredNetworkState {
         self.overrides.recovery()
     }
 
+    pub(crate) fn overrides(&self) -> &RuntimeOverrideManager {
+        &self.overrides
+    }
+
     pub fn new(base: AppConfig, overrides: RuntimeOverrideManager) -> Self {
         Self {
             overrides,
