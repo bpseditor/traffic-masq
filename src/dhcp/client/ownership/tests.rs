@@ -37,6 +37,8 @@ struct FakeNetwork {
     fail_observation: Mutex<bool>,
     fail_route_observation: Mutex<bool>,
     extra_interfaces: Mutex<Vec<NetworkInterface>>,
+    /// Hardware of interfaces other than eth0; they share its address if unset.
+    other_mac: Mutex<Option<Vec<u8>>>,
 }
 
 impl FakeNetwork {
@@ -69,7 +71,12 @@ impl NetworkProvider for FakeNetwork {
         interfaces.extend(self.extra_interfaces.lock().unwrap().clone());
         Ok(interfaces)
     }
-    async fn hardware_address(&self, _interface: &str) -> Result<Vec<u8>> {
+    async fn hardware_address(&self, interface: &str) -> Result<Vec<u8>> {
+        if interface != "eth0" {
+            if let Some(mac) = self.other_mac.lock().unwrap().clone() {
+                return Ok(mac);
+            }
+        }
         Ok(self.mac.lock().unwrap().clone())
     }
     async fn list_ipv4_addresses(&self, _interface: &str) -> Result<Vec<Ipv4AddressInfo>> {
@@ -151,6 +158,7 @@ fn route(destination: &str) -> DhcpClientOwnedRoute {
 
 fn lease() -> DhcpClientLease {
     DhcpClientLease {
+        boot_id: None,
         schema_version: DHCP_CLIENT_LEASE_SCHEMA_VERSION,
         state: DhcpClientLeaseState::PendingApply,
         interface: "eth0".into(),
@@ -764,4 +772,60 @@ async fn mac_rotation_preserves_foreign_replacements() {
     assert!(store.load("eth0").unwrap().is_none());
     assert!(!network.addresses.lock().unwrap().is_empty());
     assert!(!network.routes.lock().unwrap().is_empty());
+}
+
+/// A reboot removes addresses and can give a link's old number to another one.
+#[tokio::test]
+async fn lease_from_a_previous_boot_never_blocks_its_interface() {
+    for known_boot in [true, false] {
+        for operation in ["adopt", "cleanup", "suspend"] {
+            let network = FakeNetwork::new();
+            let (_dir, store, applier) = fixture(network.clone());
+            let mut old = applier.apply(lease()).await.unwrap();
+            assert!(old.boot_id.is_some());
+            old.boot_id = known_boot.then(|| "previous-boot".into());
+            store.save(&old).unwrap();
+            network.addresses.lock().unwrap().clear();
+            network.routes.lock().unwrap().clear();
+            *network.index.lock().unwrap() = 9;
+            *network.other_mac.lock().unwrap() = Some(vec![2, 0, 0, 0, 0, 77]);
+            network
+                .extra_interfaces
+                .lock()
+                .unwrap()
+                .push(NetworkInterface {
+                    index: old.interface_index,
+                    name: "usb0".into(),
+                    is_up: true,
+                    rx_bytes: 0,
+                    tx_bytes: 0,
+                    is_wireless: false,
+                });
+            match operation {
+                "adopt" => assert!(applier.adopt("eth0", 1).await.unwrap().is_none()),
+                "suspend" => assert!(applier.suspend("eth0", 1).await.unwrap().is_none()),
+                _ => applier.cleanup("eth0").await.unwrap(),
+            }
+            assert!(store.load("eth0").unwrap().is_none());
+            let mut fresh = lease();
+            fresh.interface_index = 9;
+            fresh.owned_routes[0].output_interface_index = Some(9);
+            applier.apply(fresh).await.unwrap();
+        }
+    }
+}
+
+/// The same address present after a reboot was installed by somebody else.
+#[tokio::test]
+async fn lease_from_a_previous_boot_does_not_authorize_deletion() {
+    let network = FakeNetwork::new();
+    let (_dir, store, applier) = fixture(network.clone());
+    let mut old = applier.apply(lease()).await.unwrap();
+    old.boot_id = Some("previous-boot".into());
+    store.save(&old).unwrap();
+    let before = network.addresses.lock().unwrap().clone();
+    assert!(!before.is_empty());
+    applier.cleanup("eth0").await.unwrap();
+    assert_eq!(*network.addresses.lock().unwrap(), before);
+    assert!(store.load("eth0").unwrap().is_none());
 }

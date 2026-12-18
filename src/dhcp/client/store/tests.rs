@@ -11,6 +11,7 @@ use crate::dhcp::client::lease::{DhcpClientLeaseState, DHCP_CLIENT_LEASE_SCHEMA_
 
 fn lease() -> DhcpClientLease {
     DhcpClientLease {
+        boot_id: None,
         schema_version: DHCP_CLIENT_LEASE_SCHEMA_VERSION,
         state: DhcpClientLeaseState::PendingApply,
         interface: "eth0".into(),

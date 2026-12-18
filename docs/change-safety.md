@@ -48,7 +48,9 @@ chains and standalone policy cannot occupy the same reserved routing namespace.
 Autoconnect refresh of an already active standalone tunnel uses this coordinator
 too: it cannot bypass a pending transaction, and peer/transport replacement has
 a durable snapshot and compensation owner before effects. Handshake readiness
-is checked before apply becomes confirmable. Route and firewall integrity checks
+is checked before apply becomes confirmable. Repair of committed intent does not
+wait for it: a silent server must leave the tunnel and kill switch in place, not
+compensate them away and expose traffic on the direct uplink. Route and firewall integrity checks
 use observed dataplane state, so a stale handshake alone cannot trigger a
 dataplane repair.
 

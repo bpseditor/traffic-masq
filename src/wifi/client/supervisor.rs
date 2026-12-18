@@ -313,9 +313,15 @@ impl WifiClientSupervisor {
         &self,
         config: &AppConfig,
     ) -> Result<(), ClientSupervisorError> {
-        crate::wifi::policy::WifiRadioPolicy::validate_system(&config.network)
-            .map_err(anyhow::Error::from)?;
         let specs = Self::effective_specs(config)?;
+        // Leave conflicting radios alone; convergence reports them per interface.
+        let (usable, conflicts) = crate::wifi::policy::WifiRadioPolicy::without_conflicts(
+            &config.network,
+            crate::netlink::wireless_phy,
+        );
+        for conflict in &conflicts {
+            tracing::error!(%conflict, "Wi-Fi is not started on a shared radio");
+        }
         let configured_interfaces: HashSet<String> =
             specs.iter().map(|spec| spec.interface.clone()).collect();
         let no_interfaces = HashSet::new();
@@ -341,6 +347,13 @@ impl WifiClientSupervisor {
         .map_err(ClientSupervisorError::Configuration)?;
 
         for spec in specs {
+            if usable
+                .interfaces
+                .get(&spec.interface)
+                .is_none_or(|config| config.wifi_client.is_none())
+            {
+                continue;
+            }
             if resolve_interface_index(&spec.interface).is_err() {
                 tracing::warn!(
                     interface = %spec.interface,

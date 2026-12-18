@@ -178,9 +178,15 @@ impl HostapdSupervisor {
 
     /// Perform normal startup cleanup and apply committed access-point state.
     pub async fn reconcile_startup(&self, config: &AppConfig) -> Result<(), SupervisorError> {
-        crate::wifi::policy::WifiRadioPolicy::validate_system(&config.network)
-            .map_err(anyhow::Error::from)?;
         let specs = Self::effective_specs(config)?;
+        // Leave conflicting radios alone; convergence reports them per interface.
+        let (usable, conflicts) = crate::wifi::policy::WifiRadioPolicy::without_conflicts(
+            &config.network,
+            crate::netlink::wireless_phy,
+        );
+        for conflict in &conflicts {
+            tracing::error!(%conflict, "Wi-Fi is not started on a shared radio");
+        }
         let configured_interfaces: HashSet<String> = specs
             .iter()
             // Stop preserved paired AP processes before station recovery: an
@@ -231,7 +237,12 @@ impl HostapdSupervisor {
         for spec in specs {
             // The network converger starts paired APs after station association
             // and resolves their channel from the live upstream connection.
-            if crate::wifi::concurrent::parent_for(&config.network, &spec.interface).is_some() {
+            if crate::wifi::concurrent::parent_for(&config.network, &spec.interface).is_some()
+                || usable
+                    .interfaces
+                    .get(&spec.interface)
+                    .is_none_or(|config| config.wifi.is_none())
+            {
                 continue;
             }
             if resolve_interface_index(&spec.interface).is_err() {
@@ -995,7 +1006,7 @@ impl HostapdSupervisor {
             return self.retire_placeholder(&task.spec.interface).await;
         }
         if !self.inner.process.is_alive(task.record.pid).await? {
-            return Ok(());
+            return self.cleanup_recorded_ctrl(task).await;
         }
         if !self.task_process_identity_matches(task).await? {
             return Err(SupervisorError::NotOwned {
@@ -1011,7 +1022,23 @@ impl HostapdSupervisor {
             .process
             .stop_recorded(&task.record, WifiProcessKind::AccessPoint, "hostapd")
             .await?;
-        Ok(())
+        self.cleanup_recorded_ctrl(task).await
+    }
+
+    /// A crashed or killed hostapd leaves its socket behind. Remove exactly the
+    /// recorded node; anything else at that path belongs to somebody else.
+    async fn cleanup_recorded_ctrl(&self, task: &ApTask) -> Result<(), SupervisorError> {
+        match crate::wifi::lifecycle::cleanup_owned_ctrl_node(&task.record).await {
+            Err(WifiRecordError::UnprovenCtrlSocket(path)) => Err(SupervisorError::NotOwned {
+                interface: task.spec.interface.clone(),
+                diagnostics: crate::wifi::process::wifi_conflict_diagnostics(
+                    &task.spec.interface,
+                    &path,
+                )
+                .await,
+            }),
+            result => Ok(result?),
+        }
     }
 
     async fn graceful_stop(&self, pid: u32) -> Result<(), SupervisorError> {
@@ -1704,8 +1731,12 @@ impl HostapdSupervisor {
     }
 }
 
+/// Changing the network name disconnects clients anyway, and drivers that build
+/// beacons in firmware can ignore it after a reload while hostapd reports success.
 fn requires_restart(old: &WifiApSpec, new: &WifiApSpec) -> bool {
-    old.band != new.band
+    old.ssid != new.ssid
+        || old.hidden != new.hidden
+        || old.band != new.band
         || old.channel != new.channel
         || old.channel_width != new.channel_width
         || old.country_code != new.country_code

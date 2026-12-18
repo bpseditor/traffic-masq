@@ -137,9 +137,6 @@ pub(super) async fn reconcile_network_runtime_once<
     desired.recovery().check_commit(desired.state_dir())?;
     let pass_version = desired.version();
     let effective = desired.effective().await?;
-    crate::wifi::policy::WifiRadioPolicy::validate(&effective.network, |name| {
-        network.wireless_phy(name)
-    })?;
     let mut failures: BTreeMap<String, String> = BTreeMap::new();
     let interface_manager = InterfaceManager::new_with_mutation_locks(
         network.clone(),

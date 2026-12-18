@@ -37,6 +37,11 @@ pub struct DhcpClientLeasePolicy {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DhcpClientLease {
     pub schema_version: u32,
+    /// Boot in which the address and routes were installed. A reboot removes
+    /// them all and renumbers links, so the record then proves nothing.
+    /// Absent in records written by older daemons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot_id: Option<String>,
     pub state: DhcpClientLeaseState,
     pub interface: String,
     pub interface_index: u32,

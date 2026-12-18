@@ -62,6 +62,8 @@ pub struct DhcpClientOwnershipApplier {
     network: Arc<dyn NetworkProvider>,
     store: DhcpClientLeaseStore,
     mutation_locks: InterfaceMutationLocks,
+    /// Unknown when the kernel does not expose it; then only observed state decides.
+    boot_id: Option<String>,
 }
 
 impl DhcpClientOwnershipApplier {
@@ -80,6 +82,10 @@ impl DhcpClientOwnershipApplier {
             network,
             store,
             mutation_locks,
+            boot_id: std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+                .ok()
+                .map(|id| id.trim().to_owned())
+                .filter(|id| !id.is_empty()),
         }
     }
 
@@ -219,6 +225,7 @@ impl DhcpClientOwnershipApplier {
             }
         }
 
+        lease.boot_id = self.boot_id.clone();
         lease.state = DhcpClientLeaseState::PendingApply;
         self.store.save(&lease)?;
         let mut added_address = false;
@@ -412,6 +419,14 @@ impl DhcpClientOwnershipApplier {
         &self,
         lease: &DhcpClientLease,
     ) -> Result<bool, OwnershipError> {
+        if lease.boot_id.is_some() && self.boot_id.is_some() && lease.boot_id != self.boot_id {
+            // Nothing this record describes outlived the reboot. Whatever now
+            // uses the same address or link number is not ours: touch nothing.
+            self.store.remove(&lease.interface)?;
+            tracing::info!(interface = %lease.interface,
+                "retired DHCP ownership from a previous boot; fresh acquisition required");
+            return Ok(true);
+        }
         let interfaces = self
             .network
             .list_interfaces()
@@ -439,9 +454,10 @@ impl DhcpClientOwnershipApplier {
             }
         }
         if current.index == lease.interface_index
-            || interfaces
+            || (interfaces
                 .iter()
                 .any(|item| item.index == lease.interface_index)
+                && !self.renumbered_by_reboot(lease, &interfaces).await?)
         {
             // The old netdev may have been renamed, or its index reused. Keep
             // the journal for explicit recovery rather than orphaning its state.
@@ -454,9 +470,10 @@ impl DhcpClientOwnershipApplier {
             .list_interfaces()
             .await
             .map_err(OwnershipError::Network)?;
-        if confirmed
+        if (confirmed
             .iter()
             .any(|item| item.index == lease.interface_index)
+            && !self.renumbered_by_reboot(lease, &confirmed).await?)
             || !confirmed
                 .iter()
                 .any(|item| item.name == lease.interface && item.index == current.index)
@@ -470,6 +487,36 @@ impl DhcpClientOwnershipApplier {
         tracing::info!(interface = %lease.interface, previous_index = lease.interface_index,
             current_index = current.index, "retired DHCP ownership for a vanished interface; fresh acquisition required");
         Ok(true)
+    }
+
+    /// Records without a boot identity: the same hardware still has the recorded
+    /// name while its old number belongs to different hardware. A live system
+    /// does not reassign numbers, and a renamed link would keep its hardware.
+    async fn renumbered_by_reboot(
+        &self,
+        lease: &DhcpClientLease,
+        interfaces: &[crate::netlink::NetworkInterface],
+    ) -> Result<bool, OwnershipError> {
+        if lease.boot_id.is_some() {
+            return Ok(false);
+        }
+        let Some(holder) = interfaces
+            .iter()
+            .find(|item| item.index == lease.interface_index)
+        else {
+            return Ok(false);
+        };
+        let recorded = self
+            .network
+            .hardware_address(&lease.interface)
+            .await
+            .map_err(OwnershipError::Network)?;
+        let other = self
+            .network
+            .hardware_address(&holder.name)
+            .await
+            .map_err(OwnershipError::Network)?;
+        Ok(recorded == lease.hardware_address && other != lease.hardware_address)
     }
 
     /// An absent name alone is not evidence that its old kernel state vanished.

@@ -122,6 +122,10 @@ cleanup retains its lease proof if the old ifindex still exists under another
 name, exact owned routes remain, or observation fails. Missing names do not
 permit deleting kernel state from another device.
 
+Lease records name the kernel boot that installed them. After a reboot nothing
+they describe exists, so a renumbered interface does not block its DHCP client,
+and an old record never authorizes deletion.
+
 The new intent commits only after service cleanup succeeds and a fresh device
 observation still reports the interface missing. Until that commit, the previous
 saved intent remains the compensation target. A cleanup or definite persistence
@@ -825,7 +829,8 @@ Virtual AP ownership records in `wifi-concurrent/*.json` accept legacy
 contains the kernel NEW_INTERFACE response's wireless-device ID, PHY and actual
 MAC, bound to `/proc/sys/kernel/random/boot_id`. It permits removal of that exact
 object when a driver ignored the requested random MAC. It does not authorize
-normal use with a mismatching MAC. Older readers reject receipt-bearing records;
+normal use with a mismatching MAC; convergence uses it only to finish setting the
+recorded MAC after an interrupted creation. Older readers reject receipt-bearing records;
 complete AP cleanup with a compatible daemon before downgrading. Legacy conflicts
 are never adopted from their current name or MAC. A crash or failed receipt write
 between creation and durable receipt publication can still require operator

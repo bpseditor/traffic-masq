@@ -377,6 +377,8 @@ The physical input retains its input role. An unconfigured virtual AP derives
 managed Output intent without IPv4 or services; explicit child settings and
 suppression take precedence. Derivation follows tentative edits in `core::desired`
 and does not change stored schemas. Older readers do not derive this default.
+Startup and convergence withhold only the interfaces that share a radio in
+conflict; other interfaces keep running.
 Convergence verifies AP ownership before writing the link. Configure its subnet,
 AP and DHCP service separately. The legacy combined router provisioning
 request still requires separate radios; Input + Output is enabled through the

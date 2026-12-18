@@ -417,20 +417,20 @@ pub(in crate::app) fn spawn_process_liveness_checks(
                     if config.network.interfaces.values().any(|c| c.wifi_concurrent) {
                         desired.request_convergence();
                     }
-                    let wifi_admitted = match crate::wifi::policy::WifiRadioPolicy::validate_system(&config.network) {
-                            Ok(()) => true,
-                            Err(error) => {
-                                tracing::warn!(error = %format!("{error:#}"), "Wi-Fi process restart blocked by radio policy");
-                                false
-                            }
-                        };
+                    let mut config = config;
+                    let (usable, conflicts) = crate::wifi::policy::WifiRadioPolicy::without_conflicts(
+                        &config.network, crate::netlink::wireless_phy);
+                    for conflict in &conflicts {
+                        tracing::debug!(%conflict, "Wi-Fi process restart blocked by radio policy");
+                    }
+                    config.network = usable;
                     // Drop retired interfaces so log state cannot grow with old intent.
                     dhcp_logs.retain(|name, _| config.network.interfaces.contains_key(name));
                     check_process_liveness(
                         Some(&config),
                         shared_dhcp_allowed.then_some(&dhcp),
-                        wifi.as_ref().filter(|_| wifi_admitted),
-                        wifi_client.as_ref().filter(|_| wifi_admitted),
+                        wifi.as_ref(),
+                        wifi_client.as_ref(),
                         Some(&dhcp_client),
                         &mut dhcp_logs,
                     )

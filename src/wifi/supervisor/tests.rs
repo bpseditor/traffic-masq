@@ -448,7 +448,7 @@ async fn configure_after_a_failed_startup_spawns_instead_of_reloading() {
 }
 
 #[tokio::test]
-async fn an_ssid_only_change_reloads_instead_of_restarting() {
+async fn an_ssid_change_restarts_hostapd() {
     let temp = tempdir().expect("tempdir");
     let runtime_dir = temp.path().join("hostapd");
     let process = fake_process();
@@ -464,9 +464,9 @@ async fn an_ssid_only_change_reloads_instead_of_restarting() {
         .expect("configure with new ssid");
 
     assert_eq!(
-        process.calls().len(),
-        1,
-        "an SSID change must reload, not restart"
+        process.spawn_count(),
+        2,
+        "a reload does not reach the air on every driver"
     );
     let status = supervisor.status("wlan0").await.expect("status");
     assert_eq!(status.spec.ssid, "net-b");
@@ -1318,11 +1318,11 @@ fn restart_classification_matches_the_documented_reload_safe_set() {
 
     let mut ssid_only = base.clone();
     ssid_only.ssid = "net-b".to_string();
-    assert!(!requires_restart(&base, &ssid_only));
+    assert!(requires_restart(&base, &ssid_only));
 
     let mut hidden_only = base.clone();
     hidden_only.hidden = true;
-    assert!(!requires_restart(&base, &hidden_only));
+    assert!(requires_restart(&base, &hidden_only));
 
     let mut isolation_only = base.clone();
     isolation_only.client_isolation = true;
@@ -1941,5 +1941,36 @@ async fn failed_start_does_not_disown_the_recorded_hostapds_stale_socket() {
             reopened.configure(spec).await.unwrap();
         }
         assert_eq!(process.spawn_count(), 2);
+    }
+}
+
+#[tokio::test]
+async fn settings_can_change_right_after_hostapd_crashed() {
+    use std::os::unix::fs::MetadataExt;
+    for foreign in [false, true] {
+        let temp = tempdir().unwrap();
+        let runtime_dir = temp.path().join("hostapd");
+        let process = fake_process();
+        let supervisor = test_supervisor(temp.path(), &runtime_dir, process.clone()).await;
+        supervisor.configure(spec("wlan0", "net-a")).await.unwrap();
+        process.kill_externally(1000);
+        let path = runtime_dir.join("wlan0");
+        let _ = std::fs::remove_file(&path);
+        drop(std::os::unix::net::UnixDatagram::bind(&path).unwrap());
+        let node = std::fs::symlink_metadata(&path).unwrap();
+        {
+            let mut tasks = supervisor.inner.tasks.lock().await;
+            let record = &mut tasks.get_mut("wlan0").unwrap().record;
+            record.ctrl_dev = Some(node.dev());
+            record.ctrl_ino = Some(node.ino() + u64::from(foreign));
+        }
+        let changed = supervisor.configure(spec("wlan0", "net-b")).await;
+        if foreign {
+            assert!(matches!(changed, Err(SupervisorError::NotOwned { .. })));
+            assert!(path.exists(), "an unproven socket is never removed");
+        } else {
+            changed.unwrap();
+            assert_eq!(process.spawn_count(), 2);
+        }
     }
 }

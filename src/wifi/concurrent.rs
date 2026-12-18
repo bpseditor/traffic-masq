@@ -297,6 +297,30 @@ async fn create(index: u32, name: &str, mac: [u8; 6]) -> Result<CreatedAp> {
     .context("creating virtual AP timed out")?
 }
 
+/// Give a freshly created AP its recorded identity. Safe to repeat: the durable
+/// receipt must still match the observed object.
+async fn correct_created_mac(
+    network: &dyn crate::netlink::NetworkProvider,
+    name: &str,
+    record: &OwnedAp,
+) -> Result<()> {
+    let observed = observed_creation(name).await?;
+    ensure!(
+        matches_creation(record, &observed),
+        "virtual AP changed before driver MAC correction"
+    );
+    super::driver::set_created_ap_mac(network, name, record.mac).await?;
+    let corrected = observed_creation(name).await?;
+    ensure!(
+        corrected.boot_id == observed.boot_id
+            && corrected.wdev == observed.wdev
+            && corrected.phy == observed.phy
+            && corrected.mac == record.mac,
+        "virtual AP changed during driver MAC correction"
+    );
+    Ok(())
+}
+
 /// Called under the parent's radio/runtime reservations. The durable random MAC
 /// proves ownership after a crash; a pre-existing foreign interface is refused.
 pub(crate) async fn ensure_ap(
@@ -329,7 +353,16 @@ pub(crate) async fn ensure_ap(
         }
     };
     if let Some(mac) = existing {
-        if mac != record.mac || phy_index(&name).await? != index {
+        let same_phy = phy_index(&name).await? == index;
+        // The receipt proves this exact object, so finish a MAC correction that
+        // failed or was interrupted instead of disowning our own access point.
+        if same_phy
+            && mac != record.mac
+            && super::driver::detect(parent).await? == super::driver::Profile::Brcmfmac
+            && matches_creation(&record, &observed_creation(&name).await?)
+        {
+            correct_created_mac(network, &name, &record).await?;
+        } else if mac != record.mac || !same_phy {
             return Err(conflict(format!(
                 "{name}: virtual AP ownership conflict; expected MAC {}, observed MAC {}; refusing to modify it", traffic_masq_protocol::MacAddr::new(record.mac), traffic_masq_protocol::MacAddr::new(mac),
             )));
@@ -343,20 +376,7 @@ pub(crate) async fn ensure_ap(
         // write retains the original record and may still require operator repair.
         if profile == super::driver::Profile::Brcmfmac && created.mac != record.mac {
             persist_creation(root, &mut record, created).await?;
-            let observed = observed_creation(&name).await?;
-            ensure!(
-                matches_creation(&record, &observed),
-                "virtual AP changed before driver MAC correction"
-            );
-            super::driver::set_created_ap_mac(network, &name, record.mac).await?;
-            let corrected = observed_creation(&name).await?;
-            ensure!(
-                corrected.boot_id == observed.boot_id
-                    && corrected.wdev == observed.wdev
-                    && corrected.phy == observed.phy
-                    && corrected.mac == record.mac,
-                "virtual AP changed during driver MAC correction"
-            );
+            correct_created_mac(network, &name, &record).await?;
         } else {
             record_creation(root, &mut record, created).await?;
         }

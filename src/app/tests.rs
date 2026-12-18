@@ -2556,7 +2556,7 @@ fn explicit_router_recovery_states_may_keep_control_plane_available() {
 }
 
 #[tokio::test]
-async fn hotplug_phy_conflict_blocks_reconciliation_before_interface_mutation() {
+async fn hotplug_phy_conflict_withholds_only_the_conflicting_interfaces() {
     let mut config = hotplug_reconcile_config();
     config.network.interfaces.get_mut("lan0").unwrap().wifi = Some(
         serde_json::from_value(serde_json::json!({
@@ -2575,7 +2575,11 @@ async fn hotplug_phy_conflict_blocks_reconciliation_before_interface_mutation() 
     });
     client.dhcp = None;
     client.ipv4 = Some("192.168.78.1/24".parse().unwrap());
+    let mut ethernet = client.clone();
+    ethernet.wifi_client = None;
+    ethernet.ipv4 = Some("192.168.79.1/24".parse().unwrap());
     config.network.interfaces.insert("wan0".into(), client);
+    config.network.interfaces.insert("eth0".into(), ethernet);
     let directory = tempdir().unwrap();
     let overrides = RuntimeOverrideManager::load(directory.path(), &config)
         .await
@@ -2587,12 +2591,15 @@ async fn hotplug_phy_conflict_blocks_reconciliation_before_interface_mutation() 
     network
         .add_interface_with_state("wan0", 8, false, Vec::new())
         .await;
+    network
+        .add_interface_with_state("eth0", 9, false, Vec::new())
+        .await;
     {
         let mut phys = network.wireless_phys.lock().unwrap();
         phys.insert("lan0".into(), "hotplug-radio".into());
         phys.insert("wan0".into(), "hotplug-radio".into());
     }
-    let error = reconcile_network_runtime_once(
+    let failures = reconcile_network_runtime_once(
         &DesiredNetworkState::new(config, overrides),
         &AddressOwnershipJournal::in_memory(),
         network.clone(),
@@ -2602,14 +2609,14 @@ async fn hotplug_phy_conflict_blocks_reconciliation_before_interface_mutation() 
         None::<&FakeDhcpClientReconciler>,
     )
     .await
-    .unwrap_err();
-    assert!(error.to_string().contains("hotplug-radio"));
-    assert!(network
-        .list_interfaces()
-        .await
-        .unwrap()
-        .iter()
-        .all(|interface| !interface.is_up));
+    .unwrap();
+    assert_eq!(failures.len(), 2, "{failures:?}");
+    for name in ["lan0", "wan0"] {
+        assert!(failures[name].contains("hotplug-radio"), "{failures:?}");
+    }
+    for interface in network.list_interfaces().await.unwrap() {
+        assert_eq!(interface.is_up, interface.name == "eth0", "{interface:?}");
+    }
 }
 
 #[tokio::test]

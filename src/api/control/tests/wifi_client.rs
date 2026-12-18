@@ -1249,6 +1249,7 @@ async fn internal_wifi_client_disable_restores_state_if_dhcp_disable_fails() {
     let store = crate::dhcp::client::store::DhcpClientLeaseStore::new(&config.runtime.state_dir)
         .expect("store");
     let lease = crate::dhcp::client::lease::DhcpClientLease {
+        boot_id: None,
         schema_version: crate::dhcp::client::lease::DHCP_CLIENT_LEASE_SCHEMA_VERSION,
         state: crate::dhcp::client::lease::DhcpClientLeaseState::Bound,
         interface: "wlan1".into(),

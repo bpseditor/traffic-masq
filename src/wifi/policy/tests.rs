@@ -79,3 +79,24 @@ fn explicit_pair_is_allowed_but_third_interface_is_not() {
         .insert("extra-ap".into(), interface(WifiRadioRole::Ap));
     assert!(WifiRadioPolicy::validate(&network, |_| Some("phy0".into())).is_err());
 }
+
+#[test]
+fn conflict_withholds_only_the_radios_involved() {
+    let mut network = NetworkConfig::default();
+    for (name, role) in [
+        ("ap0", WifiRadioRole::Ap),
+        ("sta0", WifiRadioRole::Client),
+        ("ap1", WifiRadioRole::Ap),
+    ] {
+        network.interfaces.insert(name.into(), interface(role));
+    }
+    let phy = |name: &str| Some(if name == "ap1" { "phy1" } else { "phy0" }.to_owned());
+    assert!(WifiRadioPolicy::validate_interface(&network, "ap0", phy).is_err());
+    assert!(WifiRadioPolicy::validate_interface(&network, "sta0", phy).is_err());
+    assert!(WifiRadioPolicy::validate_interface(&network, "ap1", phy).is_ok());
+    let (usable, conflicts) = WifiRadioPolicy::without_conflicts(&network, phy);
+    assert_eq!(conflicts.len(), 1);
+    assert!(usable.interfaces["ap0"].wifi.is_none());
+    assert!(usable.interfaces["sta0"].wifi_client.is_none());
+    assert!(usable.interfaces["ap1"].wifi.is_some());
+}

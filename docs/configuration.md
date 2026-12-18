@@ -297,6 +297,7 @@ country (omitted), channel (`0`, automatic) and passphrase file (omitted).
 SSID must contain 1–32 bytes without control characters. Bands are `2g`/`5g`;
 widths are `ht20`/`ht40`/`vht80`; `vht80` needs `5g` and a compatible channel.
 A country code is two uppercase ASCII letters and is required for `5g`.
+Changing `ssid` or `hidden` restarts the access point and disconnects its stations.
 Radio capability and regulatory checks still apply. `max_stations` is 1–2007.
 
 AP and client security values are `wpa2`, `wpa3`, `wpa2_wpa3` or `open`.

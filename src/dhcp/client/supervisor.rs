@@ -1202,6 +1202,7 @@ impl OwnershipSink {
         let rebinding_seconds = seconds_between(lease.acquired_at, lease.rebinding_at);
         let owned_routes = self.owned_routes(lease);
         DhcpClientLease {
+            boot_id: None,
             schema_version: DHCP_CLIENT_LEASE_SCHEMA_VERSION,
             state: DhcpClientLeaseState::PendingApply,
             interface: self.spec.interface.clone(),

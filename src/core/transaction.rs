@@ -404,7 +404,7 @@ impl NetworkTransactionManager {
         let network = self.desired().network_for_change(interface, config).await?;
         self.inner
             .interface_manager
-            .validate_wifi_radio_policy(&network)?;
+            .validate_wifi_radio_policy(&network, interface)?;
         if config.wifi_concurrent {
             crate::wifi::concurrent::validate(interface).await?;
         }

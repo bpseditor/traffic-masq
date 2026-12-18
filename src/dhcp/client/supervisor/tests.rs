@@ -1088,6 +1088,7 @@ fn backoff_doubles_and_is_capped() {
 #[test]
 fn a_remembered_lease_carries_only_its_remaining_lifetime() {
     let persisted = DhcpClientLease {
+        boot_id: None,
         schema_version: DHCP_CLIENT_LEASE_SCHEMA_VERSION,
         state: DhcpClientLeaseState::Bound,
         interface: "wan0".into(),

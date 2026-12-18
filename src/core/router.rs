@@ -91,7 +91,6 @@ impl RouterDesired {
     /// Derive and validate router intent, including interfaces, VPN chain, routes, and forwarding.
     pub fn from_effective_config(config: &AppConfig) -> Result<Self> {
         config.validate()?;
-        crate::wifi::policy::WifiRadioPolicy::validate_system(&config.network)?;
         Self::from_validated_config(config)
     }
 
@@ -819,16 +818,28 @@ impl RouterManager {
 
     /// Apply router operations in dependency order and verify DHCP readiness before dependent work.
     pub async fn apply(&self, plan: &RouterPlan) -> Result<()> {
-        self.apply_inner(plan, true).await
+        self.apply_inner(plan, true, true).await
     }
 
     /// Execute under a coordinator-owned journal. The coordinator restores
     /// credentials before compensating runtime consumers on any failure.
     pub(crate) async fn apply_transaction(&self, plan: &RouterPlan) -> Result<()> {
-        self.apply_inner(plan, false).await
+        self.apply_inner(plan, false, true).await
     }
 
-    async fn apply_inner(&self, plan: &RouterPlan, compensate: bool) -> Result<()> {
+    /// Reinstate committed intent. An unreachable VPN server is no reason to
+    /// undo it: compensation would remove the tunnel together with its kill
+    /// switch and let protected traffic out directly.
+    pub(crate) async fn repair_transaction(&self, plan: &RouterPlan) -> Result<()> {
+        self.apply_inner(plan, false, false).await
+    }
+
+    async fn apply_inner(
+        &self,
+        plan: &RouterPlan,
+        compensate: bool,
+        require_handshake: bool,
+    ) -> Result<()> {
         self.preflight(&plan.desired).await?;
         // Ownership changes only when execution begins. A dry-run plan calls
         // snapshot_for too, and must not acquire resources merely by observing
@@ -972,7 +983,9 @@ impl RouterManager {
         check_health!("vpn_chain", self.subsystems.health_vpn_chain(&plan.desired));
         check_health!("VPN handshake", async {
             tokio::time::timeout(std::time::Duration::from_secs(45), async {
-                while !self.subsystems.vpn_handshake_ready(&plan.desired).await? {
+                while require_handshake
+                    && !self.subsystems.vpn_handshake_ready(&plan.desired).await?
+                {
                     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                 }
                 Ok::<(), anyhow::Error>(())

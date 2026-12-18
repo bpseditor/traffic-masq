@@ -104,6 +104,7 @@ struct FakeSubsystems {
     prepare_attempts: std::sync::atomic::AtomicUsize,
     missing_gateway: std::sync::atomic::AtomicBool,
     routes_unhealthy: std::sync::atomic::AtomicBool,
+    vpn_server_silent: std::sync::atomic::AtomicBool,
     drifted: StdMutex<bool>,
     retained: StdMutex<Vec<Vec<String>>>,
     rollback_secret: StdMutex<Option<std::path::PathBuf>>,
@@ -128,6 +129,7 @@ impl FakeSubsystems {
             prepare_attempts: std::sync::atomic::AtomicUsize::new(0),
             missing_gateway: Default::default(),
             routes_unhealthy: Default::default(),
+            vpn_server_silent: Default::default(),
             drifted: StdMutex::new(false),
             retained: StdMutex::new(Vec::new()),
             rollback_secret: StdMutex::new(None),
@@ -252,6 +254,9 @@ impl RouterSubsystems for FakeSubsystems {
             target: desired.dataplane.clone(),
             requires_apply: true,
         })
+    }
+    async fn vpn_handshake_ready(&self, _: &RouterDesired) -> Result<bool> {
+        Ok(!self.vpn_server_silent.load(Ordering::SeqCst))
     }
     async fn recovery_owners(&self) -> Option<Vec<String>> {
         Some(
@@ -2646,4 +2651,37 @@ async fn separate_recovery_refuses_overlap_unknown_ownership_and_changed_evidenc
             "{case}"
         );
     }
+}
+
+/// A new VPN must prove itself before it can be confirmed. A saved one stays
+/// with its kill switch while the server is silent: no connectivity is correct,
+/// falling back to the direct uplink is not.
+#[tokio::test(start_paused = true)]
+async fn silent_vpn_server_never_removes_committed_protection() {
+    let fake = FakeSubsystems::new();
+    let (coordinator, overrides, _directory) = coordinator_with(fake.clone()).await;
+    fake.vpn_server_silent.store(true, Ordering::SeqCst);
+    let committed = overrides
+        .build_candidate(&RouterIntentProposal::new())
+        .await
+        .unwrap();
+    coordinator
+        .repair(committed.desired().clone())
+        .await
+        .unwrap();
+    let rolled_back = |fake: &FakeSubsystems| {
+        fake.events()
+            .iter()
+            .any(|event| event.starts_with("rollback_"))
+    };
+    assert!(!rolled_back(&fake));
+    assert_eq!(coordinator.status().await, CoordinatorStatus::Idle);
+
+    let plan = coordinator
+        .plan(build_candidate(&overrides).await)
+        .await
+        .unwrap();
+    let error = coordinator.apply(plan).await.unwrap_err();
+    assert!(format!("{error:#}").contains("no recent handshake"));
+    assert!(rolled_back(&fake));
 }

@@ -1786,6 +1786,7 @@ fn natural_t1_wait_uses_persisted_timestamps_and_refuses_unreasonable_waits() {
 
 fn test_bound_lease_for_t1() -> DhcpClientLease {
     DhcpClientLease {
+        boot_id: None,
         schema_version: 1,
         state: DhcpClientLeaseState::Bound,
         interface: "wlan0".into(),

@@ -206,9 +206,11 @@ pub(super) async fn reconcile_interface_runtime_once(
         }
         desired.recovery().check_commit(desired.state_dir())?;
         let effective = desired.effective().await?;
-        crate::wifi::policy::WifiRadioPolicy::validate(&effective.network, |name| {
-            network.wireless_phy(name)
-        })?;
+        crate::wifi::policy::WifiRadioPolicy::validate_interface(
+            &effective.network,
+            name,
+            |name| network.wireless_phy(name),
+        )?;
         let Some(config) = effective.network.interfaces.get(name) else {
             return Ok(());
         };

@@ -126,7 +126,7 @@ impl RouterTransactionCoordinator {
                         self.inner.manager.reconcile_dataplane(&desired).await
                     } else {
                         match self.inner.manager.plan(desired).await {
-                            Ok(plan) => self.inner.manager.apply_transaction(&plan).await,
+                            Ok(plan) => self.inner.manager.repair_transaction(&plan).await,
                             Err(error) => Err(error),
                         }
                     }

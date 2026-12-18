@@ -112,8 +112,9 @@ impl InterfaceManager {
     pub(crate) fn validate_wifi_radio_policy(
         &self,
         network: &crate::config::NetworkConfig,
+        interface: &str,
     ) -> Result<()> {
-        crate::wifi::policy::WifiRadioPolicy::validate(network, |name| {
+        crate::wifi::policy::WifiRadioPolicy::validate_interface(network, interface, |name| {
             self.provider.wireless_phy(name)
         })?;
         Ok(())
