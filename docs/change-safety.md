@@ -200,8 +200,10 @@ apply, timeout, explicit rollback, cancelled work, shutdown or startup:
    blocked. Apply the shared bounded recovery policy; do not reset its budget on
    a device event. When a **router** cycle stops after credentials were restored
    and the restoration hooks ran, end it as [degraded](#degraded-router-outcome).
-   Failed credentials, ownership reconstruction or storage, and every interface
-   stop, keep the journal and its fence.
+   An **interface** stop after credentials were restored is
+   [handed over to convergence](#unfinished-interface-rollback). Failed
+   credentials, ownership reconstruction or storage keep the journal and its
+   fence in both coordinators.
 6. Retire journals only after restoration and dependent cleanup complete,
    independent commit proof makes rollback obsolete, or the degraded record
    durably holds the remaining router ownership evidence. Cleanup failure must not
@@ -232,6 +234,26 @@ not change during the transaction, so it is a valid target to converge to.
 * Remove the record only after a full repair verified committed intent and
   interfaces absent from that intent were restored. A commit alone is not proof.
 * Baseline restoration at shutdown stays disabled while the record exists.
+
+### Unfinished interface rollback
+
+Convergence is the one mechanism that finishes an interface rollback. The
+journal then proves ownership; it is not a lock.
+
+* Rewrite the journal without its credentials before ending the transaction.
+  They are already restored, and a restart must not replay them over a newer
+  passphrase. Schema 3 is unchanged, so older daemons still recover it.
+* The published restoration stays desired. Convergence retries it after 30
+  seconds, doubling to 5 minutes, and retires the journal on success. Saved
+  configuration then applies as usual.
+* It does not count as pending work: router repair, other interfaces and new
+  changes to the same interface proceed.
+* A new change on the interface replaces the journal atomically and inherits
+  its snapshot. The live leftover state never becomes a rollback target.
+* Begin, take-over and settlement happen under the interface's runtime lane.
+* Startup rebuilds this state from the journal. If restoration fails again for
+  a runtime reason, the interface is handed over instead of blocked.
+* Without a running converger the transaction keeps its explicit stop.
 
 Ownership checks apply throughout: recovery must preserve foreign resources.
 Successful interface rollback means restoring configuration and completing
@@ -304,6 +326,7 @@ Current regression coverage:
 | `overlapping_writes_require_idle_but_reads_and_transaction_owners_remain_available` | Shared request classification for overlapping writes, reads and scoped transaction owners |
 | `lan_rollback_restores_runtime_and_storage_then_allows_a_confirmed_edit` | Control API → real reconciliation → manual/timeout rollback → address restoration and journal cleanup → next apply/commit → storage reload |
 | `conflict_in_any_stage_ends_the_transaction_and_survives_restart` | Conflict in each of nine router restoration hooks → journal and secrets retired, no fence, record survives restart without replay → repair removes it → next apply/commit persisted |
+| [`unfinished_rollback` tests](../src/app/tests/transaction_liveness/unfinished_rollback.rs) | Production dispatch and convergence: ended transaction blocks nothing, paced retries, take-over by a newer change, unconfigured interfaces, restart, retained storage stop |
 | [`degraded` tests](../src/core/router_transaction/tests/degraded.rs) | Interrupted hand-over, failed prerequisites, repair pacing, leftover interfaces, merged failures and unreadable records |
 | `every_recovery_stage_preserves_proof_across_restart_then_accepts_a_new_change` | Storage fault in each of nine router restoration hooks → all remaining hooks attempted → immutable journal and secret evidence retained → commit/apply blocked → storage reopened and stopped recovery preserved → explicit complete retry → next apply/commit persisted |
 | [`transaction` tests](../src/core/transaction/tests.rs) and [regressions](../src/core/transaction/tests/regressions.rs) | Interface apply, confirmation, cancellation and recovery regressions |

@@ -370,6 +370,7 @@ pub(super) struct RecoveryInner {
     commits: Mutex<BTreeMap<PathBuf, String>>,
     settings: Mutex<BTreeMap<PathBuf, String>>,
     degraded_routers: Mutex<std::collections::BTreeSet<PathBuf>>,
+    pub(super) restorations: super::interface_restoration::Registry,
     pub(super) control: super::recovery_control::ControlState,
     address_locks: super::mutation::InterfaceMutationLocks,
 }
@@ -385,6 +386,7 @@ impl Default for RecoveryState {
                 commits: Mutex::default(),
                 settings: Mutex::default(),
                 degraded_routers: Mutex::default(),
+                restorations: Default::default(),
                 control: Default::default(),
                 address_locks: Default::default(),
             }),
@@ -401,9 +403,13 @@ impl RecoveryState {
         self.inner.address_locks.clone()
     }
 
-    /// Shutdown must not replay baselines over a router with leftovers. This
-    /// is not an admission fence.
-    pub(crate) fn router_degraded(&self, root: &Path) -> bool {
+    /// Ended transactions left resources to repair. Shutdown must not replay
+    /// baselines over them. This is not an admission fence.
+    pub(crate) fn repair_unfinished(&self, root: &Path) -> bool {
+        self.router_degraded(root) || !self.interface_restorations(root).is_empty()
+    }
+
+    fn router_degraded(&self, root: &Path) -> bool {
         self.inner
             .degraded_routers
             .lock()

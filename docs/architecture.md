@@ -238,6 +238,7 @@ lock listed:
 | Interface apply and credential compensation | Coordinator operation lock (read), per-interface transaction lock, shared runtime participation, interface runtime lane, credential reservation (read) |
 | Global transaction cleanup | Coordinator operation lock (write), then per-interface transaction locks as cleanup visits each transaction |
 | Normal interface convergence | Shared runtime reservation, per-PHY radio lock when present, interface runtime lane, subsystem/address mutation locks as needed |
+| Publish or settle an unfinished rollback | Shared runtime reservation, interface runtime lane; the credential reservation is not held |
 | Concurrent AP cleanup | Shared runtime reservation, per-PHY radio lock when present, parent runtime lane, AP runtime lane |
 | Interface recovery sweep | Shared runtime reservation, credential reservation (write), nonblocking per-interface transaction lock, interface runtime lane, subsystem/address mutation locks as needed |
 | Direct control mutation | Control admission, exclusive runtime execution, subsystem locks as needed |

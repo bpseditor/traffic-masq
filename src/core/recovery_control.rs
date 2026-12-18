@@ -495,7 +495,7 @@ impl RecoveryState {
             .keys()
             .any(|path| path.starts_with(root))
             || self.check_commit(root).is_err()
-            || self.router_degraded(root)
+            || self.repair_unfinished(root)
     }
 
     pub fn stopped_journals(&self, root: &Path) -> Vec<PathBuf> {

@@ -505,6 +505,7 @@ fn interface_status_view_preserves_observed_json() {
         protocol: Some(201),
     };
     let status = InterfaceStatus {
+        restoring: None,
         owned_ipv4_addresses: Some(vec![address.clone()]),
         interface: NetworkInterface {
             index: 7,

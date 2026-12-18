@@ -1694,6 +1694,11 @@ pub enum Response {
     NetworkChangeCommitted {
         change: PendingNetworkChange,
     },
+    /// The change was withdrawn but its previous state is not fully restored.
+    /// `last_error` names the cause. Nothing stays pending or blocked.
+    NetworkChangeReleased {
+        change: PendingNetworkChange,
+    },
     NetworkChangeRolledBack {
         change: PendingNetworkChange,
     },

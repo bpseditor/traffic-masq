@@ -79,7 +79,7 @@ audit](AUDIT.md) for reproducing tests, fixes, and the reviewed boundaries.
 | Standalone VPN runtime and intent | The existing router registration/commit/rollback states also own standalone VPN operations; `RouterSnapshot.vpn_chain.standalone` captures the prior profile and policy. `RouterCandidate` commits VPN availability, profile selection, mode and token in the same override document. Previous protection is reinstated before tunnel restoration; route replay remaps the restored tunnel ifindex, and failed restoration retains recovery ownership. |
 | Compensation and credential evidence | Interface `rollback_locked`; router `rollback_snapshot`; `src/core/provisioning_secret_transaction.rs` |
 | Stopped recovery and explicit retry | `src/core/recovery_control.rs` |
-| Degraded outcome and repair | `src/core/router_transaction/degraded.rs`: `settle_degraded` publishes the record before `retire_into_degraded`; `resolve_degraded` removes it after a verified full repair. Router only; interface recovery has no such transition |
+| Degraded outcome and repair | `src/core/router_transaction/degraded.rs`: `settle_degraded` publishes the record before `retire_into_degraded`; `resolve_degraded` removes it after a verified full repair. For interfaces, `src/core/transaction/convergence.rs`: the rewritten journal itself is the record, and `settle_interface_restoration` retires it after convergence restored the snapshot |
 | Retirement after outcome | Interface `clear_journal`; router `clear_journal` and committed-token recovery paths |
 
 Router rollback restores credentials before invoking runtime restoration. The

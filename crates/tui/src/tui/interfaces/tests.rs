@@ -91,6 +91,7 @@ fn observed_address(
             tx_bytes: 0,
             is_wireless: true,
         },
+        restoring: None,
         owned_ipv4_addresses: owned.map(|owned| if owned { vec![address.clone()] } else { vec![] }),
         ipv4_addresses: vec![address],
         has_default_route: false,

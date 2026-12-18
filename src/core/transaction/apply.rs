@@ -32,6 +32,7 @@ impl NetworkTransactionManager {
         tracing::warn!(%interface, %token, error = %format!("{error:#}"), ?running_network_managers, "interface change failed; restoring previous configuration");
         let rollback_started = tokio::time::Instant::now();
         let path = self.journal_path(interface);
+        let credentials_restored = std::sync::atomic::AtomicBool::new(false);
         let rollback = self
             .recovery()
             .run(&path, false, async {
@@ -68,7 +69,10 @@ impl NetworkTransactionManager {
                 drop(lane);
                 drop(execution);
                 let restoration = match secret_restored {
-                    Ok(()) => self.await_convergence(&desired, interface).await,
+                    Ok(()) => {
+                        credentials_restored.store(true, Ordering::SeqCst);
+                        self.await_convergence(&desired, interface).await
+                    }
                     Err(error) => Err(error),
                 };
                 match restoration {
@@ -78,6 +82,16 @@ impl NetworkTransactionManager {
             })
             .await;
         if let Err(rollback_error) = rollback {
+            if credentials_restored.load(Ordering::SeqCst)
+                && self
+                    .end_unfinished(&token, &snapshot, &format!("{rollback_error:#}"))
+                    .await
+            {
+                cancellation.armed = false;
+                bail!(
+                    "network change failed to converge: {error}; its rollback is incomplete and continues in the background: {rollback_error}"
+                );
+            }
             tracing::error!(%interface, %token, outcome = "recovery_pending",
                 elapsed_ms = rollback_started.elapsed().as_millis() as u64,
                 apply_error = %format!("{error:#}"), rollback_error = %format!("{rollback_error:#}"),

@@ -77,6 +77,8 @@ fn status(app: &TuiApp, name: &str) -> Status {
         }
     } else if stale || entry.is_some_and(|entry| entry.presence == InterfacePresence::Unknown) {
         "unknown"
+    } else if observed.is_some_and(|status| status.restoring.is_some()) {
+        "restoring"
     } else {
         match entry.map(|entry| entry.readiness) {
             Some(InterfaceReadiness::Ready) => "config ready",

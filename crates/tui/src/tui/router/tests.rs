@@ -1703,6 +1703,7 @@ async fn route_editor_merges_saved_interfaces_with_observed_standalone_tunnels()
             rx_bytes: 0,
             tx_bytes: 0,
         },
+        restoring: None,
         owned_ipv4_addresses: None,
         ipv4_addresses: vec![],
         has_default_route: false,

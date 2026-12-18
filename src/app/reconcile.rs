@@ -475,6 +475,7 @@ pub(super) async fn reconcile_network_runtime_once<
     )
     .await?;
     drop(credential_updates);
+    crate::core::transaction::publish_interface_restorations(desired).await?;
     // Clean up modes withdrawn by rollback, Forget, or base-file edits. Stop
     // consumers before deleting the link, and re-read intent under reservations.
     for parent in crate::wifi::concurrent::recorded_parents(desired.state_dir()).await? {
@@ -699,6 +700,10 @@ async fn reconcile_interface_runtime_once(
         .unwrap_or_else(|| {
             crate::logging::operation::Operation::new("reconcile", "converge_interface")
         });
+    let restoration = desired
+        .recovery()
+        .interface_restoration(desired.state_dir(), name)
+        .filter(|restoration| token.as_ref() == Some(&restoration.token));
     let started = time::Instant::now();
     let ensure_current = || -> Result<()> {
         desired
@@ -711,6 +716,15 @@ async fn reconcile_interface_runtime_once(
         Ok(())
     };
     let work = async {
+        if let Some(restoration) = &restoration {
+            let wait = restoration.wait();
+            anyhow::ensure!(
+                wait.is_zero(),
+                "unfinished rollback; next attempt in {} s: {}",
+                wait.as_secs().max(1),
+                restoration.cause
+            );
+        }
         if token.is_some() {
             tracing::info!(
                 interface = name,
@@ -1211,6 +1225,15 @@ async fn reconcile_interface_runtime_once(
         tracing::debug!(interface = %name, error = %format!("{error:#}"), "interface convergence incomplete");
     }
     desired.report_interface_result(name, version, &outcome);
+    if let Some(restoration) = restoration.filter(|restoration| restoration.wait().is_zero()) {
+        crate::core::transaction::settle_interface_restoration(
+            desired,
+            &restoration.token,
+            name,
+            &outcome,
+        )
+        .await;
+    }
     (version, Some(outcome))
 }
 

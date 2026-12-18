@@ -152,11 +152,13 @@ impl InterfaceJournalStore {
         token: &str,
         snapshot: InterfaceSnapshot,
         secret: Option<SecretSnapshot>,
+        supersedes: Option<&str>,
     ) -> Result<()> {
         self.recovery
             .before_write(&self.path(&snapshot.name))
             .await?;
         let root = self.root.clone();
+        let supersedes = supersedes.map(str::to_owned);
         let record = InterfaceJournal {
             version: 3,
             token: token.to_owned(),
@@ -168,14 +170,63 @@ impl InterfaceJournalStore {
                 root,
                 "interface-transactions",
             )?;
+            // An ended transaction's journal may be replaced atomically by the
+            // change that takes over its snapshot. Any other one is unresolved.
+            let existing = match store.read(&record.snapshot.name)? {
+                Some(bytes) => {
+                    Some(serde_json::from_slice::<InterfaceJournalHeader>(&bytes)?.token)
+                }
+                None => None,
+            };
             anyhow::ensure!(
-                store.read(&record.snapshot.name)?.is_none(),
+                existing.is_none() || existing == supersedes,
                 "interface has an unresolved recovery journal; restart the daemon to recover it"
             );
             store.write(&record.snapshot.name, &serde_json::to_vec(&record)?)?;
             Ok(())
         })
         .await??;
+        Ok(())
+    }
+
+    /// Keep the snapshot as ownership evidence for convergence. Credentials
+    /// are already restored; drop them so a restart cannot replay an old secret.
+    pub(super) async fn hand_over(
+        &self,
+        token: &str,
+        snapshot: &InterfaceSnapshot,
+        cause: String,
+    ) -> Result<()> {
+        let path = self.path(&snapshot.name);
+        let root = self.root.clone();
+        let record = InterfaceJournal {
+            version: 3,
+            token: token.to_owned(),
+            snapshot: snapshot.clone(),
+            secret: None,
+        };
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            let store = crate::state::private_store::PrivateJsonDirectory::open(
+                root,
+                "interface-transactions",
+            )?;
+            store.write(&record.snapshot.name, &serde_json::to_vec(&record)?)?;
+            Ok(())
+        })
+        .await??;
+        // The stop was bound to the previous bytes and no longer applies.
+        if let Err(error) = self.recovery.remove_control(&path).await {
+            tracing::warn!(error = %format!("{error:#}"), "could not remove an obsolete interface recovery decision");
+        }
+        self.recovery.forget(&path);
+        tracing::error!(interface = %snapshot.name, %token, %cause,
+            "interface rollback incomplete; transaction ended and convergence will finish it");
+        self.recovery.begin_interface_restoration(
+            &self.root,
+            token.to_owned(),
+            snapshot.clone(),
+            cause,
+        );
         Ok(())
     }
 

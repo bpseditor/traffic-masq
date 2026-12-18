@@ -57,6 +57,7 @@ impl From<InterfaceStatus> for InterfaceStatusView {
                 .map(address_to_view)
                 .collect(),
             has_default_route: value.has_default_route,
+            restoring: value.restoring,
         }
     }
 }
@@ -74,6 +75,7 @@ impl From<InterfaceStatusView> for InterfaceStatus {
                 .map(address_from_view)
                 .collect(),
             has_default_route: value.has_default_route,
+            restoring: value.restoring,
         }
     }
 }
