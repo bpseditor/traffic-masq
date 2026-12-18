@@ -78,3 +78,12 @@ tempfile = "3"
 # sleeping through it. Not a new dependency and not enabled for the library
 # build: dev-dependency features apply to test targets only.
 tokio = { version = "1", features = ["test-util"] }
+
+# Full debuginfo makes each test binary hundreds of megabytes and link time
+# disk-bound. Keep file and line numbers in our backtraces. For a debugger, use
+# CARGO_PROFILE_DEV_DEBUG=full.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
