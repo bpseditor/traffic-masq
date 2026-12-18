@@ -401,6 +401,17 @@ the document, but network convergence and rollback remain available. This
 exception does not apply to writes that change network intent, commit tokens,
 or any other persisted field apart from API/security settings and the revision.
 
+### Unfinished interface rollback
+
+When an interface rollback keeps failing for a runtime reason, the transaction
+ends and nothing stays blocked. The interface shows `restoring` in the interface
+list, with the cause. The daemon retries after 30 seconds, then less often, up to
+every 5 minutes, and clears the state when the previous settings are back.
+
+Correct the cause, or apply a new change to the interface: it takes over the
+restoration. The journal in `interface-transactions` remains until then; do not
+delete it. After a restart the daemon continues from that journal.
+
 ### TM-REC-210
 
 **Router degraded.** A rollback ran every restoration hook, but at least one
@@ -547,9 +558,8 @@ A changed transaction must be reviewed again.
   [degraded state](#tm-rec-210). The response lists the unresolved resources,
   and other changes are accepted again.
 * A router stop remains when credentials were not restored, VPN ownership could
-  not be reconstructed, or storage failed. An interface failure also keeps its
-  journal, its scope and overlapping operations. Correct the reported problem,
-  then explicitly retry. An administrative shutdown that explicitly requests
+  not be reconstructed, or storage failed. Correct the reported problem, then
+  explicitly retry. An administrative shutdown that explicitly requests
   recovery may also retry.
 * A missing or changed journal, conflicting ownership, another overlapping
   stop or an unknown commit outcome cannot be overridden. Never delete
@@ -679,7 +689,8 @@ the pending transaction and its journal are retired. A returned adapter follows
 committed configuration, which remains editable while the device is absent.
 
 A router whose restoration hooks ran ends in the [degraded state](#tm-rec-210)
-instead of stopping. The following applies to interfaces, and to a router whose
+instead of stopping, and an interface continues as an
+[unfinished rollback](#unfinished-interface-rollback). The following applies when
 credentials, ownership reconstruction or storage failed.
 
 If actual restoration or ownership/storage cleanup fails, after the

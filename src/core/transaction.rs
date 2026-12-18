@@ -45,9 +45,11 @@ pub(super) async fn verify_isolated_stop(
 }
 
 mod apply;
+mod convergence;
 mod credentials;
 mod journal;
 mod recovery;
+pub(crate) use convergence::{publish_interface_restorations, settle_interface_restoration};
 use credentials::{PreparedCredentialChange, SecretSnapshot};
 use journal::{InterfaceJournal, InterfaceJournalStore};
 pub(crate) use recovery::retry_interface_recovery;
@@ -555,7 +557,15 @@ impl NetworkTransactionManager {
         // skips what is not plugged in — correctly, it may come back — but a
         // person asking for a change to a missing interface has made a mistake
         // and needs to hear about it now.
-        let snapshot = self.inner.interface_manager.snapshot(interface).await?;
+        //
+        // After an incomplete rollback the live state is not a valid
+        // baseline. Keep the older snapshot that is still being restored.
+        let observed = self.inner.interface_manager.snapshot(interface).await?;
+        let unfinished = self
+            .recovery()
+            .interface_restoration(desired.state_dir(), interface);
+        let supersedes = unfinished.as_ref().map(|earlier| earlier.token.clone());
+        let snapshot = unfinished.map_or(observed, |earlier| earlier.snapshot);
         self.inner
             .baselines
             .lock()
@@ -629,8 +639,12 @@ impl NetworkTransactionManager {
                     &pending.info.token,
                     pending.snapshot.clone(),
                     pending.secret.clone(),
+                    supersedes.as_deref(),
                 )
                 .await?;
+            manager
+                .recovery()
+                .end_interface_restoration(manager.desired().state_dir(), &pending.info.interface);
             let token = pending.info.token.clone();
             manager
                 .inner
@@ -862,8 +876,11 @@ impl NetworkTransactionManager {
         Ok(pending.info)
     }
 
-    /// Restore the pre-apply snapshot through convergence. A failed restoration
-    /// is rollback-only and remains journaled and visible until a retry succeeds.
+    /// Restore the pre-apply snapshot through convergence. While attempts remain,
+    /// a failed restoration is rollback-only, journaled and visible. When they
+    /// are spent the transaction ends: `last_error` is set and convergence
+    /// finishes the restoration without blocking other work. Failed credentials
+    /// or storage still require an explicit retry.
     pub async fn rollback(&self, token: &str) -> Result<PendingNetworkChange> {
         self.rollback_inner(token, true).await
     }
@@ -959,8 +976,8 @@ impl NetworkTransactionManager {
             let started = tokio::time::Instant::now();
             let result = self.rollback_with_diagnostics(token, trigger).await;
             match &result {
-                Ok(_) => tracing::info!(%token, trigger = source, elapsed_ms = started.elapsed().as_millis() as u64,
-                    outcome = "completed", "interface rollback finished"),
+                Ok(change) => tracing::info!(%token, trigger = source, elapsed_ms = started.elapsed().as_millis() as u64,
+                    outcome = if change.last_error.is_none() { "completed" } else { "ended_unfinished" }, "interface rollback finished"),
                 Err(error) => tracing::error!(%token, trigger = source, elapsed_ms = started.elapsed().as_millis() as u64,
                     outcome = "failed", error = %format!("{error:#}"), "interface rollback finished"),
             }
@@ -1023,6 +1040,7 @@ impl NetworkTransactionManager {
             Some(&pending.info.interface),
             &path,
         )?;
+        let credentials_restored = std::sync::atomic::AtomicBool::new(false);
         let restoration = self
             .recovery()
             .run_attempt(
@@ -1077,6 +1095,7 @@ impl NetworkTransactionManager {
                     drop(execution);
                     match secret_restored {
                         Ok(()) => {
+                            credentials_restored.store(true, Ordering::SeqCst);
                             self.await_convergence(&desired, &pending.info.interface)
                                 .await
                         }
@@ -1087,6 +1106,15 @@ impl NetworkTransactionManager {
             )
             .await;
         if let Err(error) = restoration {
+            if credentials_restored.load(Ordering::SeqCst)
+                && self
+                    .end_unfinished(token, &pending.snapshot, &format!("{error:#}"))
+                    .await
+            {
+                let mut info = pending.info;
+                info.last_error = Some(format!("{error:#}"));
+                return Ok(info);
+            }
             self.inner
                 .pending
                 .lock()
@@ -1126,7 +1154,9 @@ impl NetworkTransactionManager {
             .lock()
             .expect("interface timer epoch lock")
             .remove(token);
-        Ok(pending.info)
+        let mut info = pending.info;
+        info.last_error = None;
+        Ok(info)
     }
 
     /// Attempt every pending rollback and return all restoration failures together.
@@ -1160,7 +1190,11 @@ impl NetworkTransactionManager {
                 } else {
                     RollbackTrigger::Automatic
                 };
-                self.rollback_locked_with_trigger(&token, trigger).await
+                let change = self.rollback_locked_with_trigger(&token, trigger).await?;
+                match change.last_error {
+                    Some(error) => Err(anyhow::anyhow!("restoration unfinished: {error}")),
+                    None => Ok(()),
+                }
             }
             .await;
             if let Err(error) = result {
@@ -1200,6 +1234,10 @@ impl NetworkTransactionManager {
                 .recovery()
                 .check_scope(self.desired().state_dir(), Some(&snapshot.name))
                 .is_err()
+                || self
+                    .recovery()
+                    .interface_restoration(self.desired().state_dir(), &snapshot.name)
+                    .is_some()
                 || self
                     .inner
                     .pending
@@ -1299,6 +1337,13 @@ impl NetworkTransactionManager {
         Ok(())
     }
 
+    /// Why an ended rollback of this interface is still unfinished, if it is.
+    pub(crate) fn restoring(&self, interface: &str) -> Option<String> {
+        self.recovery()
+            .interface_restoration(self.inner.desired.state_dir(), interface)
+            .map(|restoration| restoration.cause)
+    }
+
     /// Return pending changes, including rollback-only entries, sorted by token.
     pub async fn pending(&self) -> Vec<PendingNetworkChange> {
         // Read failures remain fenced; listing must not mutate the network.
@@ -1340,7 +1385,7 @@ impl NetworkTransactionManager {
 
     #[cfg(test)]
     async fn write_journal(&self, token: &str, snapshot: InterfaceSnapshot) -> Result<()> {
-        self.write_journal_record(token, snapshot, None).await
+        self.write_journal_record(token, snapshot, None, None).await
     }
 
     /// Persist the original interface and secret before changing runtime state.
@@ -1349,8 +1394,11 @@ impl NetworkTransactionManager {
         token: &str,
         snapshot: InterfaceSnapshot,
         secret: Option<SecretSnapshot>,
+        supersedes: Option<&str>,
     ) -> Result<()> {
-        self.journal_store().write(token, snapshot, secret).await
+        self.journal_store()
+            .write(token, snapshot, secret, supersedes)
+            .await
     }
 
     async fn clear_journal(&self, interface: &str) -> Result<()> {
@@ -1424,8 +1472,9 @@ impl NetworkTransactionManager {
                     return;
                 }
                 match manager.rollback_for_epoch(&token, epoch).await {
-                    Ok(Some(_)) => {
-                        tracing::warn!(%token, "network change automatically rolled back after timeout");
+                    Ok(Some(change)) => {
+                        tracing::warn!(%token, unfinished = change.last_error.is_some(),
+                            "network change automatically rolled back after timeout");
                         return;
                     }
                     Ok(None) => return,

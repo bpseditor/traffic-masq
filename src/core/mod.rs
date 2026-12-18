@@ -27,5 +27,6 @@ pub mod vpn_transport;
 pub mod vpn_transport_guard;
 
 pub(crate) mod client_compensation;
+pub(crate) mod interface_restoration;
 pub(crate) mod provisioning_apply;
 pub(crate) mod wifi_profile_activation;

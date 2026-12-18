@@ -555,6 +555,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unfinished_rollback_closes_the_transaction_without_claiming_success() {
+        let mut app = recovery_app(NetworkChangePhase::RollbackRequired);
+        let mut change = app.confirmation.pending.clone().unwrap();
+        change.last_error = Some("address is busy".into());
+        let mock = test_api::mock(vec![Response::NetworkChangeReleased { change }]).await;
+        draw_app(&mut app, 80, 24);
+        super::super::handle_key(&mut app, KeyCode::Enter, &mock.client, false).await;
+        assert!(app.confirmation.pending.is_none());
+        assert_eq!(app.screen, Screen::PendingTransactions);
+        let text = draw_app(&mut app, 160, 24);
+        assert!(text.contains("not fully restored"), "{text}");
+        assert!(!text.contains("Network change rolled back"));
+    }
+
+    #[tokio::test]
     async fn recovery_back_preserves_pending_and_mouse_retry_uses_same_token() {
         let mock = test_api::mock(vec![]).await;
         let mut app = recovery_app(NetworkChangePhase::RecoveryRequired);

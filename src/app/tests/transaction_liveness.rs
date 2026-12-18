@@ -7,6 +7,7 @@ use crate::core::mutation::NetworkMutationGate;
 use std::collections::HashSet;
 
 mod failure_scenarios;
+mod unfinished_rollback;
 
 struct StartingWifi {
     delay: Duration,

@@ -53,8 +53,8 @@ inductive Step : State → State → Prop where
   | rollbackSucceeded (s : State) (h : s.phase = .rollbackRequired)
       (restored : s.runtimeRestored = true) :
       Step s { s with phase := .settled }
-  /-- Router only: hooks ran after credential restoration, but not all succeeded.
-  The record is published before the journal can be retired. -/
+  /-- Restoration ran after credentials were restored, but did not complete. The
+  record is published before the transaction ends. -/
   | degrade (s : State) (h : s.phase = .rollbackRequired)
       (credentials : s.secretsRestored = true) :
       Step s { s with phase := .degraded, degradedRecord := true }

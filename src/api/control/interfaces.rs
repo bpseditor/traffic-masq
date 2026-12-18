@@ -609,6 +609,7 @@ pub(super) async fn interface_statuses(
             }
         }
         result.push(InterfaceStatus {
+            restoring: transactions.restoring(&interface.name),
             owned_ipv4_addresses: Some(owned),
             interface,
             ipv4_addresses,

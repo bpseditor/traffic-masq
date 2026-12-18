@@ -59,4 +59,7 @@ pub struct InterfaceStatusView {
     pub ipv4_addresses: Vec<Ipv4AddressInfoView>,
     #[serde(default)]
     pub has_default_route: bool,
+    /// Why an ended rollback is still being finished in the background.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restoring: Option<String>,
 }

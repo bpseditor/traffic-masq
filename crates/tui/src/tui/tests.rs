@@ -1434,6 +1434,7 @@ async fn dashboard_inventory_does_not_refetch_interface_configuration() {
             is_wireless: false,
         },
         ipv4_addresses: vec![],
+        restoring: None,
         owned_ipv4_addresses: None,
         has_default_route: false,
     };

@@ -323,6 +323,7 @@ pub(crate) struct FakeNetworkProvider {
     pub(crate) rules: Mutex<Vec<Ipv4RuleInfo>>,
     pub(crate) fail_next_add_route: Mutex<bool>,
     pub(crate) fail_interface_observation: Mutex<bool>,
+    pub(crate) refuse_address_removal: Mutex<Option<crate::core::recovery_control::FailureKind>>,
     allow_missing_address_interface: bool,
     deduplicate_addresses: bool,
 }
@@ -339,6 +340,7 @@ impl Default for FakeNetworkProvider {
             rules: Mutex::new(Vec::new()),
             fail_next_add_route: Mutex::new(false),
             fail_interface_observation: Mutex::new(false),
+            refuse_address_removal: Mutex::new(None),
             allow_missing_address_interface: false,
             deduplicate_addresses: true,
         }
@@ -473,6 +475,13 @@ impl NetworkProvider for FakeNetworkProvider {
         address: Ipv4Addr,
         prefix_len: u8,
     ) -> Result<()> {
+        if let Some(kind) = *self.refuse_address_removal.lock().await {
+            return Err(crate::core::recovery_control::failure(
+                kind,
+                "injected address removal failure",
+            ));
+        }
+
         let mut addresses = self.addresses.lock().await;
         if self.allow_missing_address_interface {
             addresses
