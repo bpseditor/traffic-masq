@@ -2148,3 +2148,88 @@ async fn shutdown_reports_failed_stop_retains_record_and_cleans_other_interfaces
     assert!(process.is_alive(2000).await.unwrap());
     assert!(!process.is_alive(2001).await.unwrap());
 }
+
+/// The daemon died, its supplicant survived, and the next start failed before
+/// ownership was examined (a blocked radio). Returns the reopened supervisor.
+async fn reopen_after_failed_start(
+    root: &Path,
+    runtime: &Path,
+    process: &Arc<FakeProcess>,
+) -> WifiClientSupervisor {
+    let original = supervisor(root, runtime, process.clone()).await;
+    original.configure(spec("wlan0", "upstream")).await.unwrap();
+    let reopened = WifiClientSupervisor::open_with_process_for_recovery(
+        Default::default(),
+        &app_config(root, runtime),
+        process.clone(),
+    );
+    reopened
+        .record_failed_startup(&spec("wlan0", "upstream"), "radio is blocked")
+        .await;
+    // The retry delay after a failed start has passed.
+    reopened
+        .inner
+        .tasks
+        .lock()
+        .await
+        .get_mut("wlan0")
+        .unwrap()
+        .retry = RetryState::default();
+    reopened
+}
+
+#[tokio::test]
+async fn failed_start_does_not_disown_the_recorded_processs_stale_socket() {
+    for liveness in [true, false] {
+        let temp = tempdir().unwrap();
+        let runtime = temp.path().join("run");
+        let process = fake_process();
+        process.set_spawn_profile("LEAVE_SOCKET");
+        let reopened = reopen_after_failed_start(temp.path(), &runtime, &process).await;
+        process.terminate(2000).await.unwrap();
+        assert!(runtime.join("wlan0").exists());
+
+        if liveness {
+            assert!(reopened.ensure_interface_alive("wlan0").await.unwrap());
+        } else {
+            reopened.configure(spec("wlan0", "upstream")).await.unwrap();
+        }
+        assert_eq!(process.spawn_count(), 2);
+        assert!(reopened
+            .status("wlan0")
+            .await
+            .is_some_and(|s| s.pid == 2001));
+    }
+}
+
+#[tokio::test]
+async fn failed_start_replaces_the_recorded_process_that_still_runs() {
+    let temp = tempdir().unwrap();
+    let runtime = temp.path().join("run");
+    let process = fake_process();
+    let reopened = reopen_after_failed_start(temp.path(), &runtime, &process).await;
+    assert!(reopened.ensure_interface_alive("wlan0").await.unwrap());
+    assert!(
+        process.calls().contains(&FakeCall::Terminate(2000)),
+        "two supplicants must never share the interface"
+    );
+    assert_eq!(process.spawn_count(), 2);
+}
+
+#[tokio::test]
+async fn failed_start_still_refuses_a_foreign_socket() {
+    let temp = tempdir().unwrap();
+    let runtime = temp.path().join("run");
+    let process = fake_process();
+    let reopened = reopen_after_failed_start(temp.path(), &runtime, &process).await;
+    process.kill_externally(2000);
+    let path = runtime.join("wlan0");
+    let _ = std::fs::remove_file(&path);
+    let _foreign = StdUnixDatagram::bind(&path).unwrap();
+    assert!(matches!(
+        reopened.ensure_interface_alive("wlan0").await,
+        Err(ClientSupervisorError::NotOwned { .. })
+    ));
+    assert!(path.exists());
+    assert_eq!(process.spawn_count(), 1);
+}

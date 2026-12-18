@@ -547,7 +547,11 @@ impl HostapdSupervisor {
                 // treat it exactly like a restart regardless of what changed.
                 let process_alive =
                     task.record.pid != 0 && self.inner.process.is_alive(task.record.pid).await?;
-                if !process_alive || requires_restart(&task.spec, &spec) {
+                // An unreadable driver link keeps the ordinary reload rules.
+                let reload_applies = crate::wifi::driver::detect(&interface)
+                    .await
+                    .map_or(true, |driver| driver.applies_reload());
+                if !process_alive || !reload_applies || requires_restart(&task.spec, &spec) {
                     self.restart_task(&mut task, &spec, &rendered, &ctrl_path)
                         .await?;
                 } else {
@@ -972,8 +976,25 @@ impl HostapdSupervisor {
         }
     }
 
+    /// The durable record, not the placeholder, identifies what may be removed.
+    async fn retire_placeholder(&self, interface: &str) -> Result<(), SupervisorError> {
+        let recorded = crate::wifi::lifecycle::stop_unadopted::<SupervisorError>(
+            &self.record_store(interface),
+            self.inner.process.as_ref(),
+            "hostapd",
+        )
+        .await?;
+        if let Some(record) = recorded {
+            crate::wifi::lifecycle::cleanup_owned_ctrl_node(&record).await?;
+        }
+        Ok(())
+    }
+
     async fn stop_task(&self, task: &ApTask) -> Result<(), SupervisorError> {
-        if task.record.pid == 0 || !self.inner.process.is_alive(task.record.pid).await? {
+        if task.record.pid == 0 {
+            return self.retire_placeholder(&task.spec.interface).await;
+        }
+        if !self.inner.process.is_alive(task.record.pid).await? {
             return Ok(());
         }
         if !self.task_process_identity_matches(task).await? {
@@ -1544,6 +1565,8 @@ impl HostapdSupervisor {
                 });
             }
             self.stop_task(&task).await?;
+        } else if task.record.pid == 0 {
+            self.retire_placeholder(interface).await?;
         }
 
         // Do not probe an unverified pathname after stopping our process. If

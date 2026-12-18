@@ -365,6 +365,38 @@ pub(crate) async fn clear_owned_record(store: &WifiRecordStore) -> Result<(), Wi
     store.clear().await
 }
 
+/// Settle the process a failed start never adopted.
+///
+/// A start can fail before ownership is examined, for example while the radio
+/// is blocked. The task is then a placeholder without a PID or socket identity,
+/// but the durable record may still prove a process from the previous daemon.
+/// Judging its socket by the placeholder would refuse it forever. Stop that
+/// process if it still runs; return its record so the caller removes exactly
+/// the socket it proves. Launch intents keep their own recovery.
+pub(crate) async fn stop_unadopted<E>(
+    store: &WifiRecordStore,
+    process: &dyn SupervisedProcess,
+    daemon: &'static str,
+) -> Result<Option<PersistedWifiRecord>, E>
+where
+    E: From<WifiRecordError> + From<crate::wifi::process::ProcessError>,
+{
+    let Some(record) = store.load().await?.filter(|record| record.pid != 0) else {
+        return Ok(None);
+    };
+    let binary = record
+        .binary_path
+        .as_deref()
+        .expect("record store requires executable identity");
+    if process
+        .identity_matches_record(&record, store.kind(), binary)
+        .await?
+    {
+        process.stop_recorded(&record, store.kind(), daemon).await?;
+    }
+    Ok(Some(record))
+}
+
 pub(crate) async fn cleanup_owned_ctrl_node(
     record: &PersistedWifiRecord,
 ) -> Result<(), WifiRecordError> {
