@@ -8,13 +8,46 @@ use serde::{Deserialize, Serialize};
 pub struct NetworkInterfaceView {
     pub index: u32,
     pub name: String,
+    /// Administrative state. Use [`Self::link_state`] to describe the link.
     pub is_up: bool,
+    /// Lower-layer state; absent when unknown or reported by an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carrier: Option<bool>,
     #[serde(default)]
     pub rx_bytes: u64,
     #[serde(default)]
     pub tx_bytes: u64,
     #[serde(default)]
     pub is_wireless: bool,
+}
+
+/// What an operator should be told about a present interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkState {
+    Up,
+    /// Enabled, but nothing is connected on the other side.
+    NoCarrier,
+    Down,
+}
+
+impl LinkState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Up => "up",
+            Self::NoCarrier => "no link",
+            Self::Down => "down",
+        }
+    }
+}
+
+impl NetworkInterfaceView {
+    pub fn link_state(&self) -> LinkState {
+        match (self.is_up, self.carrier) {
+            (false, _) => LinkState::Down,
+            (true, Some(false)) => LinkState::NoCarrier,
+            (true, _) => LinkState::Up,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

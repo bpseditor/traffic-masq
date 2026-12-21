@@ -292,7 +292,9 @@ between passes, with observed carrier transitions as the fallback. Record an
 administrative disconnect during MAC application so it cannot rotate the address
 again. Output carrier flaps alone do not start another network session. Disabling
 automatic mode or handing identity selection to a Wi-Fi station clears the
-non-station session on convergence.
+non-station session on convergence. Restoring an interface whose previous
+configuration was not automatic clears it too, including the restored identity:
+the next automatic configuration applies the address shown in its own preview.
 
 Planning may reserve a seed for a proposed interface/index/configuration without
 replacing the live session. Repeated previews must agree, must not consume a

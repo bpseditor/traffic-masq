@@ -511,6 +511,7 @@ fn interface_status_view_preserves_observed_json() {
             index: 7,
             name: "lan0".into(),
             is_up: true,
+            carrier: None,
             rx_bytes: 123,
             tx_bytes: 456,
             is_wireless: false,

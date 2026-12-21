@@ -56,6 +56,7 @@ impl NetworkProvider for FakeNetwork {
             index: 7,
             name: "test0".to_string(),
             is_up: true,
+            carrier: None,
             rx_bytes: 0,
             tx_bytes: 0,
         }])
@@ -514,6 +515,15 @@ async fn authenticated_http_client_controls_daemon_over_unix_socket() -> Result<
         }
         response => panic!("unexpected response: {response:?}"),
     }
+    let wrong = admin
+        .change_password("not the current password", "new correct horse battery")
+        .await
+        .unwrap_err();
+    assert!(wrong.to_string().contains("current password is incorrect"));
+    assert!(
+        admin.is_authenticated().await,
+        "a mistyped password must not end a valid session"
+    );
     admin
         .change_password("correct horse battery", "new correct horse battery")
         .await?;
@@ -1717,6 +1727,7 @@ impl FakePolicyNetwork {
             index: 42,
             name: traffic_masq::vpn::manager::OWNED_INTERFACE_NAME.to_string(),
             is_up: true,
+            carrier: None,
             rx_bytes: 0,
             tx_bytes: 0,
         });
@@ -2030,6 +2041,7 @@ impl NetworkProvider for ProvisioningNetwork {
                 index: 1,
                 name: "eth0".to_string(),
                 is_up: true,
+                carrier: None,
                 rx_bytes: 0,
                 tx_bytes: 0,
                 is_wireless: false,
@@ -2038,6 +2050,7 @@ impl NetworkProvider for ProvisioningNetwork {
                 index: 2,
                 name: "wlan-up".to_string(),
                 is_up: true,
+                carrier: None,
                 rx_bytes: 0,
                 tx_bytes: 0,
                 is_wireless: true,
@@ -2046,6 +2059,7 @@ impl NetworkProvider for ProvisioningNetwork {
                 index: 3,
                 name: "wlan-out".to_string(),
                 is_up: true,
+                carrier: None,
                 rx_bytes: 0,
                 tx_bytes: 0,
                 is_wireless: true,
@@ -2940,6 +2954,7 @@ async fn vpn_http_coordinator(
             index,
             name: name.clone(),
             is_up: true,
+            carrier: None,
             is_wireless: false,
             rx_bytes: 0,
             tx_bytes: 0,

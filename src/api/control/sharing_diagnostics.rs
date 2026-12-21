@@ -110,7 +110,7 @@ impl ControlService {
         for name in [from, to] {
             let detail = match &interfaces {
                 Ok(Ok(interfaces)) => match interfaces.iter().find(|item| item.name == name) {
-                    Some(item) => format!("{name}: administrative link {}; RX {} bytes; TX {} bytes. Link-up alone does not prove carrier or connectivity.", if item.is_up { "up" } else { "DOWN" }, item.rx_bytes, item.tx_bytes),
+                    Some(item) => format!("{name}: administrative link {}; carrier {}; RX {} bytes; TX {} bytes. Link-up alone does not prove carrier or connectivity.", if item.is_up { "up" } else { "DOWN" }, match item.carrier { Some(true) => "present", Some(false) => "ABSENT", None => "unknown" }, item.rx_bytes, item.tx_bytes),
                     None => format!("{name}: MISSING. For a concurrent Wi-Fi AP, select the actual AP virtual interface as From, not its parent/client interface."),
                 },
                 _ => format!("{name}: interface observation unavailable"),

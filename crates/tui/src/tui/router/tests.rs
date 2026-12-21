@@ -1699,6 +1699,7 @@ async fn route_editor_merges_saved_interfaces_with_observed_standalone_tunnels()
             name: "tm-wg0".into(),
             index: 10,
             is_up: true,
+            carrier: None,
             is_wireless: false,
             rx_bytes: 0,
             tx_bytes: 0,

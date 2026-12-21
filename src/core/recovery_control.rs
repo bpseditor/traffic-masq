@@ -28,7 +28,7 @@ fn automatic(kind: FailureKind) -> bool {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("recovery_failure={kind:?}: {message}")]
+#[error("{message}")]
 pub struct Failure {
     pub kind: FailureKind,
     pub message: String,

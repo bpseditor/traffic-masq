@@ -89,6 +89,13 @@ impl<Response: serde::de::DeserializeOwned> ApiClient<Response> {
         client
     }
 
+    /// Whether a request that changes the network, and can be cancelled, is in flight.
+    pub fn applying(&self) -> bool {
+        self.cancellation
+            .as_ref()
+            .is_some_and(|slot| slot.lock().unwrap().is_some())
+    }
+
     pub async fn cancel_current_operation(&self) -> Result<bool> {
         let id = self
             .cancellation
@@ -397,6 +404,25 @@ pub fn control_request_timeout(
     }
 }
 
+/// A refusal explained by the daemon, for callers that show the reason alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub status: StatusCode,
+    pub message: String,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "API request failed with status {}: {}",
+            self.status, self.message
+        )
+    }
+}
+
+impl std::error::Error for Refusal {}
+
 fn into_success_body(response: RawResponse) -> Result<Bytes> {
     if response.status.is_success() {
         return Ok(response.body);
@@ -412,10 +438,11 @@ fn into_success_body(response: RawResponse) -> Result<Bytes> {
         .filter(|message| !message.trim().is_empty());
 
     if let Some(message) = message {
-        bail!(
-            "API request failed with status {}: {message}",
-            response.status
-        );
+        return Err(Refusal {
+            status: response.status,
+            message,
+        }
+        .into());
     }
 
     let fallback = String::from_utf8_lossy(&response.body);

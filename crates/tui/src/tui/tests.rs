@@ -1429,6 +1429,7 @@ async fn dashboard_inventory_does_not_refetch_interface_configuration() {
             index: 1,
             name: "eth0".into(),
             is_up: true,
+            carrier: None,
             rx_bytes: 0,
             tx_bytes: 0,
             is_wireless: false,

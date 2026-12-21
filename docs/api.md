@@ -219,7 +219,8 @@ must check the response status and content type before decoding an error body.
 
 Common statuses are `400` for syntactically invalid JSON or an invalid
 authentication request, `401` for a missing, invalid or expired session,
-`403` for insufficient access, `409` when the password is already initialized,
+`403` for insufficient access or an incorrect current password in
+`POST /auth/password` (the session stays valid), `409` when the password is already initialized,
 `413` for an oversized body, `422` for
 JSON that does not match the request schema, `429` for authentication throttling,
 and `500` for an internal authentication/server failure. Domain validation

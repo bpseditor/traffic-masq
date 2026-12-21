@@ -50,7 +50,13 @@ pub fn netlink_os_error(error: &anyhow::Error) -> Option<i32> {
 pub struct NetworkInterface {
     pub index: u32,
     pub name: String,
+    /// Administrative state.
     pub is_up: bool,
+
+    /// Lower-layer state: a cable, association or peer. Unknown while the
+    /// interface is administratively down.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carrier: Option<bool>,
 
     #[serde(default)]
     pub rx_bytes: u64,
@@ -1116,6 +1122,11 @@ impl NetworkProvider for RtnetlinkNetworkProvider {
                 interfaces.push(NetworkInterface {
                     index: link.header.index,
                     is_up: link.header.flags.contains(LinkFlags::Up),
+                    carrier: link
+                        .header
+                        .flags
+                        .contains(LinkFlags::Up)
+                        .then(|| link.header.flags.contains(LinkFlags::LowerUp)),
                     is_wireless: interface_is_wireless(&name),
                     name,
                     rx_bytes,

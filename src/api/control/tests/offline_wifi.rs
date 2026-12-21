@@ -846,6 +846,7 @@ async fn replug_during_cleanup_does_not_commit_offline_intent_or_touch_replaceme
         name: "wlan0".into(),
         index: 99,
         is_up: true,
+        carrier: None,
         rx_bytes: 0,
         tx_bytes: 0,
         is_wireless: true,

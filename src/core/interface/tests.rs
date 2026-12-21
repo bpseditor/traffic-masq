@@ -106,6 +106,7 @@ impl FakeNetworkProvider {
                 index: 1,
                 name: name.to_string(),
                 is_up,
+                carrier: None,
                 rx_bytes: 0,
                 tx_bytes: 0,
             },
@@ -1281,6 +1282,41 @@ async fn automatic_mac_survives_new_reconcile_managers_and_rollback() {
             .octets(),
         original
     );
+}
+
+#[tokio::test]
+async fn preview_after_rollback_to_an_unmanaged_interface_is_the_applied_address() {
+    let provider = Arc::new(FakeNetworkProvider::default());
+    let original = [0, 1, 2, 3, 4, 5];
+    provider.add_interface("eth0", true, vec![]).await;
+    provider.macs.lock().await.insert("eth0".into(), original);
+    let manager = InterfaceManager::new(provider.clone(), AddressOwnershipJournal::in_memory());
+    let mut target = config(InterfaceRole::Output, "192.168.50.1/24");
+    target.randomize_mac = true;
+    let mut unmanaged = target.clone();
+    unmanaged.managed = false;
+    unmanaged.randomize_mac = false;
+    unmanaged.ipv4 = None;
+
+    for _ in 0..2 {
+        let snapshot = manager.snapshot("eth0").await.unwrap();
+        let planned = manager
+            .plan_interface("eth0", &target, Some(target.role), false)
+            .await
+            .unwrap()
+            .mac_address
+            .expect("a new automatic address");
+        let applied = manager.target_mac("eth0", &target).await.unwrap().unwrap();
+        assert_eq!(applied, planned);
+        manager.apply_mac_address("eth0", applied).await.unwrap();
+        // The convergence order: restore the snapshot, then settle the session.
+        manager.rollback(&snapshot).await.unwrap();
+        let index = provider.list_interfaces().await.unwrap()[0].index;
+        manager
+            .bind_restored_mac_session("eth0", index, &unmanaged)
+            .await;
+        assert_eq!(provider.mac_address("eth0").await.unwrap(), Some(original));
+    }
 }
 
 #[tokio::test]

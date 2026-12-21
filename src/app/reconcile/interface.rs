@@ -477,9 +477,19 @@ pub(super) async fn reconcile_interface_runtime_once(
                             if link_ready == Some(true) || !strict {
                                 break;
                             }
+                            let expired = time::Instant::now() >= deadline;
+                            let rejection = match wifi_client {
+                                Some(client) => client.association_rejection(name).await,
+                                None => None,
+                            };
+                            if let Some(rejection) =
+                                rejection.filter(|r| expired || r.wrong_password())
+                            {
+                                anyhow::bail!("Wi-Fi connection on {name} failed: {rejection}");
+                            }
                             anyhow::ensure!(
-                                time::Instant::now() < deadline,
-                                "Wi-Fi association is not ready on {name}"
+                                !expired,
+                                "Wi-Fi on {name} did not connect in time. Check that the network is in range"
                             );
                             time::sleep(Duration::from_millis(20)).await;
                         }

@@ -529,6 +529,7 @@ mod tests {
                     name: name.into(),
                     index: index as u32 + 1,
                     is_up: true,
+                    carrier: None,
                     is_wireless: false,
                     rx_bytes: 0,
                     tx_bytes: 0,

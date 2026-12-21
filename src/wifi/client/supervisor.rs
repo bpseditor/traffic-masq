@@ -121,8 +121,43 @@ pub struct WifiClientSupervisor {
     inner: Arc<Inner>,
 }
 
+/// Why the access point refused this supplicant, from its control events.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AssociationRejection {
+    reason: String,
+}
+
+impl AssociationRejection {
+    pub(crate) fn new(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+        }
+    }
+
+    /// The supplicant reports this when the key handshake fails. Its next
+    /// attempts use the same password, so waiting for them does not help.
+    pub(crate) fn wrong_password(&self) -> bool {
+        self.reason == "WRONG_KEY"
+    }
+}
+
+impl std::fmt::Display for AssociationRejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.wrong_password() {
+            f.write_str("the access point rejected the Wi-Fi password")
+        } else {
+            write!(
+                f,
+                "the access point refused the connection ({})",
+                self.reason
+            )
+        }
+    }
+}
+
 struct AssociationMonitor {
     pid: u32,
+    rejection: Arc<std::sync::Mutex<Option<AssociationRejection>>>,
     task: tokio::task::JoinHandle<()>,
 }
 impl Drop for AssociationMonitor {
@@ -592,13 +627,22 @@ impl WifiClientSupervisor {
 
         let sender = self.inner.association_events.clone();
         let name = interface.to_owned();
+        let rejection = Arc::new(std::sync::Mutex::new(None));
+        let observed = rejection.clone();
         let task = tokio::spawn(async move {
             loop {
                 match receiver.recv().await {
+                    Ok(WpaSupplicantEvent::AuthenticationFailed { reason }) => {
+                        *observed.lock().expect("association rejection lock") =
+                            Some(AssociationRejection::new(reason));
+                    }
                     Ok(
-                        WpaSupplicantEvent::Connected { .. }
-                        | WpaSupplicantEvent::Disconnected { .. },
+                        event @ (WpaSupplicantEvent::Connected { .. }
+                        | WpaSupplicantEvent::Disconnected { .. }),
                     ) => {
+                        if matches!(event, WpaSupplicantEvent::Connected { .. }) {
+                            *observed.lock().expect("association rejection lock") = None;
+                        }
                         let _ = sender.send((name.clone(), pid));
                     }
                     Ok(WpaSupplicantEvent::Terminating) => break,
@@ -608,11 +652,30 @@ impl WifiClientSupervisor {
             }
             events.close().await;
         });
+        self.inner.association_monitors.lock().await.insert(
+            interface.to_owned(),
+            AssociationMonitor {
+                pid,
+                rejection,
+                task,
+            },
+        );
+    }
+
+    /// The latest refusal since the running supplicant started or connected.
+    pub(crate) async fn association_rejection(
+        &self,
+        interface: &str,
+    ) -> Option<AssociationRejection> {
         self.inner
             .association_monitors
             .lock()
             .await
-            .insert(interface.to_owned(), AssociationMonitor { pid, task });
+            .get(interface)?
+            .rejection
+            .lock()
+            .expect("association rejection lock")
+            .clone()
     }
 
     async fn task_identity_matches(

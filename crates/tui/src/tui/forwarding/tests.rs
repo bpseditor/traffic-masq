@@ -177,6 +177,7 @@ fn interface_status(
             index: 1,
             name: name.into(),
             is_up: true,
+            carrier: None,
             rx_bytes: 0,
             tx_bytes: 0,
             is_wireless: true,

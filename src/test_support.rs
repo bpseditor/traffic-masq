@@ -375,6 +375,7 @@ impl FakeNetworkProvider {
                 index,
                 name: name.to_string(),
                 is_up,
+                carrier: None,
                 rx_bytes: 0,
                 tx_bytes: 0,
             },

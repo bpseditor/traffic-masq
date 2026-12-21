@@ -1,5 +1,6 @@
 //! What convergence needs from DHCP and Wi-Fi supervisors.
 use super::*;
+use crate::wifi::client::supervisor::AssociationRejection;
 
 #[async_trait]
 pub(in crate::app) trait DhcpRuntimeReconciler: Send + Sync {
@@ -128,6 +129,10 @@ pub(in crate::app) trait WifiRuntimeReconciler: Send + Sync {
     ) -> Option<bool> {
         self.association_ready(interface).await
     }
+
+    async fn association_rejection(&self, _interface: &str) -> Option<AssociationRejection> {
+        None
+    }
 }
 
 #[async_trait]
@@ -171,6 +176,10 @@ impl WifiRuntimeReconciler for WifiClientSupervisor {
         self.status(interface)
             .await
             .and_then(|status| status.wpa_state.association_ready())
+    }
+
+    async fn association_rejection(&self, interface: &str) -> Option<AssociationRejection> {
+        WifiClientSupervisor::association_rejection(self, interface).await
     }
     async fn ensure_alive_for_config(&self, config: &AppConfig) -> Result<bool> {
         Ok(WifiClientSupervisor::ensure_alive_for_config(self, config).await?)

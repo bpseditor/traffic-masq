@@ -167,6 +167,10 @@ impl InterfaceManager {
             if sessions.restored.contains_key(name) {
                 sessions.select(name, index, config, None);
             }
+        } else {
+            // Without an automatic session there is nothing to bind to. A kept
+            // identity would override the address promised by the next preview.
+            self.reset_mac_session(name).await;
         }
     }
 

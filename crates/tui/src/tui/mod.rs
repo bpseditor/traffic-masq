@@ -2390,6 +2390,7 @@ async fn load_direct_dashboard(network: Option<&RtnetlinkNetworkProvider>) -> Da
                     index: interface.index,
                     name: interface.name,
                     is_up: interface.is_up,
+                    carrier: interface.carrier,
                     rx_bytes: interface.rx_bytes,
                     tx_bytes: interface.tx_bytes,
                     is_wireless: interface.is_wireless,

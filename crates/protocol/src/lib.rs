@@ -1,5 +1,6 @@
 //! Wire DTOs that have no dependency on daemon internals.
 
+mod describe;
 mod dhcp_pool;
 mod interface;
 mod interface_plan;
@@ -26,7 +27,7 @@ pub use interface::{
 };
 pub use interface_plan::{DhcpChangeActionView, InterfaceChangePlanView};
 pub use network::{
-    AddressOwnerView, InterfaceStatusView, Ipv4AddressInfoView, NetworkInterfaceView,
+    AddressOwnerView, InterfaceStatusView, Ipv4AddressInfoView, LinkState, NetworkInterfaceView,
 };
 pub use recovery_action::RecoveryAction;
 pub use route::{RouteInventoryEntry, RouteOwnerView, RouteStatusView};

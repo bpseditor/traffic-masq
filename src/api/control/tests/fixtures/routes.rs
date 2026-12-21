@@ -68,6 +68,7 @@ pub(in crate::api::control::tests) async fn route_guard_service(
             index: 2,
             name: "lan0".to_string(),
             is_up: true,
+            carrier: None,
             rx_bytes: 0,
             tx_bytes: 0,
             is_wireless: false,

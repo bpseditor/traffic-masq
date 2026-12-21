@@ -106,6 +106,7 @@ impl FakePolicyNetwork {
             index: 42,
             name: OWNED_INTERFACE_NAME.to_string(),
             is_up: true,
+            carrier: None,
             rx_bytes: 0,
             tx_bytes: 0,
         });

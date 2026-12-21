@@ -263,7 +263,7 @@ fn dhcp_frame_encoding_and_parsing_are_rootless() {
     assert_eq!(&frame[26..30], &[0, 0, 0, 0]);
     assert_eq!(&frame[30..34], &[255; 4]);
     assert_eq!(&frame[34..40], &[0, 68, 0, 67, 0, 19]);
-    assert!(parse_dhcp_frame(&frame, mac).is_none());
+    assert!(parse_dhcp_frame(&frame, mac, UdpChecksum::Verify).is_none());
     let reply = encode_dhcp_frame(
         payload,
         [0x02, 0, 0, 0, 0, 2],
@@ -272,28 +272,35 @@ fn dhcp_frame_encoding_and_parsing_are_rootless() {
         DHCP_CLIENT_PORT,
     )
     .unwrap();
-    assert_eq!(parse_dhcp_frame(&reply, mac), Some(payload.as_slice()));
+    assert_eq!(
+        parse_dhcp_frame(&reply, mac, UdpChecksum::Verify),
+        Some(payload.as_slice())
+    );
 
     let mut hardware_unicast = reply.clone();
     hardware_unicast[..6].copy_from_slice(&mac);
     assert_eq!(
-        parse_dhcp_frame(&hardware_unicast, mac),
+        parse_dhcp_frame(&hardware_unicast, mac, UdpChecksum::Verify),
         Some(payload.as_slice())
     );
 
     let mut bad_ip_checksum = reply.clone();
     bad_ip_checksum[22] ^= 1;
-    assert!(parse_dhcp_frame(&bad_ip_checksum, mac).is_none());
+    assert!(parse_dhcp_frame(&bad_ip_checksum, mac, UdpChecksum::Verify).is_none());
     let mut bad_udp_checksum = reply.clone();
     *bad_udp_checksum.last_mut().unwrap() ^= 1;
-    assert!(parse_dhcp_frame(&bad_udp_checksum, mac).is_none());
+    assert!(parse_dhcp_frame(&bad_udp_checksum, mac, UdpChecksum::Verify).is_none());
+    // A partial checksum is accepted only on the kernel's word, and the other
+    // checks still apply.
+    assert!(parse_dhcp_frame(&bad_udp_checksum, mac, UdpChecksum::NotReady).is_some());
+    assert!(parse_dhcp_frame(&bad_ip_checksum, mac, UdpChecksum::NotReady).is_none());
     let mut fragment = reply.clone();
     fragment[20..22].copy_from_slice(&0x2000u16.to_be_bytes());
     fragment[24..26].fill(0);
     let checksum = internet_checksum(&fragment[14..34]);
     fragment[24..26].copy_from_slice(&checksum.to_be_bytes());
-    assert!(parse_dhcp_frame(&fragment, mac).is_none());
-    assert!(parse_dhcp_frame(&reply[..reply.len() - 1], mac).is_none());
+    assert!(parse_dhcp_frame(&fragment, mac, UdpChecksum::Verify).is_none());
+    assert!(parse_dhcp_frame(&reply[..reply.len() - 1], mac, UdpChecksum::Verify).is_none());
 }
 
 #[test]

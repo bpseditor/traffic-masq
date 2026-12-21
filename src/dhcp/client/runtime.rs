@@ -449,7 +449,65 @@ fn packet_socket(interface_index: u32) -> Result<OwnedFd> {
         return Err(std::io::Error::last_os_error())
             .context("failed to bind DHCP packet socket to interface");
     }
+    let enabled: nix::libc::c_int = 1;
+    // SAFETY: The option value points at a live c_int of the stated size.
+    let result = unsafe {
+        nix::libc::setsockopt(
+            fd.as_raw_fd(),
+            nix::libc::SOL_PACKET,
+            nix::libc::PACKET_AUXDATA,
+            (&enabled as *const nix::libc::c_int).cast(),
+            std::mem::size_of_val(&enabled) as nix::libc::socklen_t,
+        )
+    };
+    if result < 0 {
+        return Err(std::io::Error::last_os_error())
+            .context("failed to request DHCP packet checksum state");
+    }
     Ok(fd)
+}
+
+/// Read one frame with the checksum state recorded by the kernel.
+fn receive_frame(fd: &OwnedFd, frame: &mut [u8]) -> std::io::Result<(usize, UdpChecksum)> {
+    // u64 keeps the buffer aligned for cmsghdr.
+    let mut control = [0u64; 16];
+    let mut iov = nix::libc::iovec {
+        iov_base: frame.as_mut_ptr().cast(),
+        iov_len: frame.len(),
+    };
+    // SAFETY: An all-zero msghdr is valid and describes no buffers.
+    let mut message: nix::libc::msghdr = unsafe { std::mem::zeroed() };
+    message.msg_iov = &mut iov;
+    message.msg_iovlen = 1;
+    message.msg_control = control.as_mut_ptr().cast();
+    message.msg_controllen = std::mem::size_of_val(&control) as _;
+    // SAFETY: The message points at live buffers of the stated lengths.
+    let received = unsafe { nix::libc::recvmsg(fd.as_raw_fd(), &mut message, 0) };
+    if received < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut checksum = UdpChecksum::Verify;
+    // SAFETY: The kernel initialized msg_controllen bytes. The CMSG macros stay
+    // within them, and the payload is read unaligned after a length check.
+    unsafe {
+        let mut header = nix::libc::CMSG_FIRSTHDR(&message);
+        while !header.is_null() {
+            let needed =
+                nix::libc::CMSG_LEN(std::mem::size_of::<nix::libc::tpacket_auxdata>() as u32);
+            if (*header).cmsg_level == nix::libc::SOL_PACKET
+                && (*header).cmsg_type == nix::libc::PACKET_AUXDATA
+                && (*header).cmsg_len as usize >= needed as usize
+            {
+                let data: nix::libc::tpacket_auxdata =
+                    std::ptr::read_unaligned(nix::libc::CMSG_DATA(header).cast());
+                if data.tp_status & nix::libc::TP_STATUS_CSUMNOTREADY != 0 {
+                    checksum = UdpChecksum::NotReady;
+                }
+            }
+            header = nix::libc::CMSG_NXTHDR(&message, header);
+        }
+    }
+    Ok((received as usize, checksum))
 }
 
 fn internet_checksum(bytes: &[u8]) -> u16 {
@@ -527,8 +585,18 @@ fn encode_dhcp_frame(
     Ok(frame)
 }
 
+/// Whether the UDP checksum in a captured frame describes its contents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UdpChecksum {
+    Verify,
+    /// The sender left it to checksum offload, and the frame never crossed a
+    /// wire that would have completed it (veth, virtio, bridges on one host).
+    /// Only the kernel can report this; it is not derived from the packet.
+    NotReady,
+}
+
 /// Validate an incoming frame and extract a DHCP payload addressed to this client.
-fn parse_dhcp_frame(frame: &[u8], own_mac: [u8; 6]) -> Option<&[u8]> {
+fn parse_dhcp_frame(frame: &[u8], own_mac: [u8; 6], checksum: UdpChecksum) -> Option<&[u8]> {
     if frame.len() < ETHERNET_HEADER_LEN + IPV4_HEADER_LEN + UDP_HEADER_LEN
         || (frame[..6] != [0xff; 6] && frame[..6] != own_mac)
         || frame[12..14] != 0x0800u16.to_be_bytes()
@@ -565,7 +633,7 @@ fn parse_dhcp_frame(frame: &[u8], own_mac: [u8; 6]) -> Option<&[u8]> {
         return None;
     }
     let wire_checksum = u16::from_be_bytes([udp[6], udp[7]]);
-    if wire_checksum != 0 {
+    if wire_checksum != 0 && checksum == UdpChecksum::Verify {
         let mut checked = udp.to_vec();
         checked[6..8].fill(0);
         if udp_checksum(source, destination, &checked) != wire_checksum {
@@ -661,25 +729,13 @@ impl LinuxDhcpClientSocket {
         loop {
             let mut ready = self.packet_socket.readable().await?;
             let mut frame = vec![0; self.config.max_packet_size + ETHERNET_HEADER_LEN];
-            let result = ready.try_io(|fd| {
-                let received = unsafe {
-                    nix::libc::recv(
-                        fd.get_ref().as_raw_fd(),
-                        frame.as_mut_ptr().cast(),
-                        frame.len(),
-                        0,
-                    )
-                };
-                if received < 0 {
-                    Err(std::io::Error::last_os_error())
-                } else {
-                    Ok(received as usize)
-                }
-            });
+            let result = ready.try_io(|fd| receive_frame(fd.get_ref(), &mut frame));
             match result {
-                Ok(Ok(length)) => {
+                Ok(Ok((length, checksum))) => {
                     frame.truncate(length);
-                    if let Some(bytes) = parse_dhcp_frame(&frame, self.config.hardware_address) {
+                    if let Some(bytes) =
+                        parse_dhcp_frame(&frame, self.config.hardware_address, checksum)
+                    {
                         return Ok(IngressDatagram {
                             bytes: bytes.to_vec(),
                             interface_index: self.config.interface_index,

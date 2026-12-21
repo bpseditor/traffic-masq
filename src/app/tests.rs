@@ -663,6 +663,7 @@ async fn intent_refresh_keeps_polling_the_worker_that_owns_the_netlink_lock() {
                 index: 7,
                 name: "lan0".into(),
                 is_up: true,
+                carrier: None,
                 rx_bytes: 0,
                 tx_bytes: 0,
             }])
@@ -734,6 +735,7 @@ fn interface_reapply_detects_link_or_address_drift() {
         index: 7,
         name: "lan0".to_string(),
         is_up: true,
+        carrier: None,
         rx_bytes: 0,
         tx_bytes: 0,
     };
@@ -775,6 +777,7 @@ fn interface_reapply_detects_link_or_address_drift() {
     assert!(interface_needs_reapply(
         &crate::netlink::NetworkInterface {
             is_up: false,
+            carrier: None,
             ..interface.clone()
         },
         &configured(ours),
@@ -2975,6 +2978,75 @@ async fn strict_wifi_convergence_allows_a_scan_longer_than_five_seconds() {
     assert!(failures.is_empty(), "{failures:?}");
     assert_eq!(*client.readiness_checks.lock().await, 1);
     assert!(wifi.started.elapsed() >= Duration::from_secs(8));
+}
+
+#[tokio::test(start_paused = true)]
+async fn rejected_wifi_password_ends_the_wait_and_is_named() {
+    use crate::wifi::client::supervisor::AssociationRejection;
+    struct RejectingWifi {
+        started: time::Instant,
+        reason: &'static str,
+    }
+    #[async_trait]
+    impl WifiRuntimeReconciler for RejectingWifi {
+        async fn ensure_alive(&self) -> Result<bool> {
+            Ok(false)
+        }
+        async fn association_ready(&self, _: &str) -> Option<bool> {
+            Some(false)
+        }
+        async fn association_rejection(&self, _: &str) -> Option<AssociationRejection> {
+            (self.started.elapsed() >= Duration::from_secs(5))
+                .then(|| AssociationRejection::new(self.reason))
+        }
+    }
+    // Other refusals can be temporary, so they keep the whole timeout.
+    for (reason, expected, early) in [
+        ("WRONG_KEY", "rejected the Wi-Fi password", true),
+        ("CONN_FAILED", "refused the connection (CONN_FAILED)", false),
+    ] {
+        let directory = tempdir().unwrap();
+        let mut config = dhcp_client_reconcile_config();
+        config.network.interfaces.remove("lan0");
+        let wan = config.network.interfaces.get_mut("wan0").unwrap();
+        wan.wifi_client = Some(crate::config::WifiClientConfig {
+            ssid: "upstream".into(),
+            country_code: None,
+            security: crate::config::WifiClientSecurity::Open,
+            passphrase_file: None,
+        });
+        let target = wan.clone();
+        let overrides = RuntimeOverrideManager::load(directory.path(), &config)
+            .await
+            .unwrap();
+        let desired = DesiredNetworkState::new(config, overrides);
+        desired.propose("connect", "wan0", target, true).await;
+        let network = Arc::new(FakeNetworkProvider::default());
+        network.add_interface("wan0", 7).await;
+        let wifi = RejectingWifi {
+            started: time::Instant::now(),
+            reason,
+        };
+        let failures = reconcile_network_runtime_once(
+            &desired,
+            &AddressOwnershipJournal::in_memory(),
+            network,
+            &FakeDhcpReconciler::default(),
+            None::<&FakeWifiReconciler>,
+            Some(&wifi),
+            Some(&FakeDhcpClientReconciler::default()),
+        )
+        .await
+        .unwrap();
+        let text = format!("{failures:?}");
+        assert!(text.contains(expected), "{text}");
+        let elapsed = wifi.started.elapsed();
+        assert_eq!(
+            elapsed < crate::wifi::client::ASSOCIATION_READY_TIMEOUT,
+            early,
+            "{elapsed:?}"
+        );
+    }
 }
 
 #[tokio::test]

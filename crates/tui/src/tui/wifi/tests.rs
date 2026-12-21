@@ -833,6 +833,7 @@ fn unconfigured_radio_never_defaults_to_ap_and_role_mapping_is_strict() {
             index: 1,
             name: "wlan0".into(),
             is_up: true,
+            carrier: None,
             rx_bytes: 0,
             tx_bytes: 0,
             is_wireless: true,

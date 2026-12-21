@@ -5,7 +5,7 @@ mod control;
 pub use control::{map_request, RestRequest};
 mod session;
 pub use session::{
-    control_request_timeout, ApiClient, ClientAuthentication, LoginSession,
+    control_request_timeout, ApiClient, ClientAuthentication, LoginSession, Refusal,
     CONTROL_MUTATION_REQUEST_TIMEOUT, DEFAULT_REQUEST_TIMEOUT,
 };
 

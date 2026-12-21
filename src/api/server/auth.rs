@@ -121,7 +121,10 @@ pub(super) async fn change_password(
         .change_device_password(&request.current_password, &request.new_password)
         .await
         .map_err(|error| match error {
-            AuthError::InvalidCredentials => ApiError::Unauthorized("invalid credentials"),
+            // The session is valid. 401 would tell clients to discard it.
+            AuthError::InvalidCredentials => {
+                ApiError::ForbiddenMessage("current password is incorrect")
+            }
             AuthError::Busy => ApiError::Busy,
             AuthError::WeakPassword => ApiError::BadRequest(WEAK_PASSWORD_MESSAGE),
             other => {
