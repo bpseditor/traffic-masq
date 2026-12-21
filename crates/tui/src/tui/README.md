@@ -391,6 +391,7 @@ Every screen uses the same few elements. Reuse the helper instead of styling a w
 | --- | --- | --- |
 | Focused row in a list, menu or form | `▶` and a dark blue bar across the panel | `layout::highlight_focus`, `focus_rows`, `selected_row` |
 | Button | `[Label]`; cyan bar when focused; yellow if destructive | `layout::ActionBar` |
+| Actions of a list screen | Bordered `Actions` panel below the list; Tab moves between them | `ActionBar::split_panel`, `render_panel`, `layout::actions_panel` |
 | Dialog, plan review, confirmation of an applied change | Text above, one row of buttons pinned below | `confirmation::Dialog`, `layout::render_review`, `render_confirmation_actions` |
 | Hidden rows | `↓ more below` / `↑ more above` | `layout::scroll_hint` |
 | Interface | `lan0 · up · traffic-masq:on · config ready` | `interface_status::described_line` |
@@ -399,7 +400,11 @@ Every screen uses the same few elements. Reuse the helper instead of styling a w
 - Yellow means a risk or something that needs action. Hints and help are `MUTED`.
 - Green is a good state, red an error. Never rely on colour alone: the text says it too.
 - Titles read `Section · Screen` and contain no key hints. Keys belong in the footer,
-  through `layout::help_pairs`; Ctrl+K lists the ones that do not fit.
+  through `layout::help_pairs`; Ctrl+K lists the ones that do not fit. The one
+  exception is the `Actions` panel: its title says how Tab reaches it and leaves it.
+- A list screen with buttons has two places: the list and the `Actions` panel.
+  Tab and Shift+Tab switch between them, arrows move inside the focused one, and
+  Esc in the panel returns to the list. Forms differ: there Tab moves field by field.
 - Separate facts with ` · `. Write states as `on`/`off` or `yes`/`no`, not `true`/`false`
   or `enabled` in one place and `On` in another. A missing value is `—`.
 

@@ -423,13 +423,6 @@ pub(crate) fn render_vpn(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut T
         );
         return;
     }
-    let block = panel(match app.screen {
-        Screen::VpnProfile => "VPN · Profile",
-        Screen::VpnSettings => "VPN · Settings",
-        _ => "VPN",
-    });
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
     let actions = actions(app.screen);
     let labels = actions.iter().map(|focus| match focus {
         VpnFocus::Connect if standalone_selected(app) => "[Disconnect]",
@@ -448,8 +441,27 @@ pub(crate) fn render_vpn(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut T
         VpnFocus::Fallback => "[Failure action]",
         VpnFocus::List => unreachable!(),
     });
-    let bar = super::layout::ActionBar::new(inner.width, labels);
-    let [content, controls] = bar.split(inner);
+    let bar = super::layout::ActionBar::new(area.width.saturating_sub(2), labels);
+    // The profile list keeps its actions in the shared panel below it; the
+    // profile and settings screens are action pages without a list.
+    let (area, actions_area) = if app.screen == Screen::Vpn {
+        let [area, actions_area] = bar.split_panel(area);
+        (area, Some(actions_area))
+    } else {
+        (area, None)
+    };
+    let block = panel(match app.screen {
+        Screen::VpnProfile => "VPN · Profile",
+        Screen::VpnSettings => "VPN · Settings",
+        _ => "VPN",
+    });
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let [content, controls] = if actions_area.is_some() {
+        [inner, Rect::default()]
+    } else {
+        bar.split(inner)
+    };
     let selected = actions.iter().position(|focus| app.vpn.focus == *focus);
     let warnings = actions
         .iter()
@@ -630,7 +642,17 @@ pub(crate) fn render_vpn(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut T
     };
     let lines = super::layout::highlight_focus(lines, content.width);
     frame.render_widget(Paragraph::new(lines), content);
-    bar.render(frame, controls, &mut app.ui, selected, &warnings);
+    match actions_area {
+        Some(actions_area) => bar.render_panel(
+            frame,
+            actions_area,
+            &mut app.ui,
+            app.vpn.focus != VpnFocus::List,
+            selected,
+            &warnings,
+        ),
+        None => bar.render(frame, controls, &mut app.ui, selected, &warnings),
+    }
 }
 
 pub(crate) fn render_vpn_import(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiApp) {
@@ -862,6 +884,14 @@ pub(crate) async fn handle_vpn_key(app: &mut TuiApp, key: KeyCode, client: &ApiC
         }
         KeyCode::Esc if app.vpn.focus != VpnFocus::List => app.vpn.focus = VpnFocus::List,
         KeyCode::Esc => app.screen = Screen::Dashboard,
+        // The list and its actions panel are two places; Tab switches between them.
+        KeyCode::Tab | KeyCode::BackTab if app.screen == Screen::Vpn => {
+            app.vpn.focus = if app.vpn.focus == VpnFocus::List {
+                VpnFocus::Connect
+            } else {
+                VpnFocus::List
+            };
+        }
         KeyCode::Tab | KeyCode::BackTab => {
             app.vpn.focus = super::input::move_wrapped(&fields, app.vpn.focus, key == KeyCode::Tab);
         }

@@ -209,7 +209,7 @@ list combines associated client MAC addresses with active DHCP leases from that
 interface; devices using static addresses may have no known IP. Available
 hostapd counters appear below each client. Press **r** to refresh, or **d** to
 request disconnection and then Enter to confirm. Disconnection is temporary;
-a client can reconnect. Tab moves between the list and clickable actions.
+a client can reconnect. Tab moves between the list and its **Actions** panel.
 
 In **DHCP Client**, select an interface and press **e** or Enter to edit route
 metric, default-route installation, DNS requests and Release on shutdown.
@@ -415,8 +415,8 @@ routing toggle.
 
 In the Route tab, **1 / 2 / 3 / 4** selects Routes, Internet sharing, Topology
 or Port forwarding.
-Use arrows to select items and Tab/Shift+Tab to move focus forward/backward
-between fields, lists and actions. Enter activates the focused control; Esc
+Use arrows to select items. In forms, Tab/Shift+Tab moves between fields; on
+lists with an **Actions** panel below, Tab switches between the list and the panel. Enter activates the focused control; Esc
 returns to the list or leaves the editor. Ctrl+P/Ctrl+N selects the previous/next main
 tab; Left/Right also switches tabs when no field or action uses those arrows.
 Ctrl+K opens context help and the first-setup checklist. Ctrl+G opens the full operation message; Ctrl+C exits (an in-flight action finishes first) and asks before leaving an unconfirmed change or an unapplied draft. Topology draws configured sharing and observed routes, not a

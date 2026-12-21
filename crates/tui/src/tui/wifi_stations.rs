@@ -133,6 +133,14 @@ pub(crate) fn select_row(app: &mut TuiApp, index: usize) {
     }
 }
 
+/// Keyboard focus is in the actions panel rather than the client list.
+pub(crate) fn actions_focused(app: &TuiApp) -> bool {
+    app.wifi_ui
+        .wifi_stations
+        .as_ref()
+        .is_some_and(|view| view.focus != Focus::List)
+}
+
 pub(crate) fn focus_action(app: &mut TuiApp, slot: usize) {
     if let (Some(view), Some((focus, _))) = (app.wifi_ui.wifi_stations.as_mut(), ACTIONS.get(slot))
     {
@@ -175,6 +183,11 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
     let Some(view) = &mut app.wifi_ui.wifi_stations else {
         return;
     };
+    let bar = super::layout::ActionBar::new(
+        area.width.saturating_sub(2),
+        ACTIONS.iter().map(|(_, label)| *label),
+    );
+    let [area, actions_area] = bar.split_panel(area);
     let block = panel("Wi-Fi · Connected devices");
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -204,8 +217,7 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
         "MAC address           DHCP IPv4 / lease remaining",
     ));
     let header = lines.len() as u16;
-    let bar = super::layout::ActionBar::new(inner.width, ACTIONS.iter().map(|(_, label)| *label));
-    let available = inner.height.saturating_sub(header + bar.height() + 1);
+    let available = inner.height.saturating_sub(header);
     let visible = (available / 2).max(1) as usize;
     view.scroll = view.scroll.min(view.selected);
     if view.selected >= view.scroll + visible {
@@ -256,7 +268,14 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
         Rect::new(inner.x, inner.y, inner.width, header + available),
     );
     let selected = ACTIONS.iter().position(|(focus, _)| view.focus == *focus);
-    bar.render(frame, inner, &mut app.ui, selected, &[1]);
+    bar.render_panel(
+        frame,
+        actions_area,
+        &mut app.ui,
+        view.focus != Focus::List,
+        selected,
+        &[1],
+    );
 }
 
 pub(crate) async fn handle_key(app: &mut TuiApp, key: KeyCode, client: &ApiClient) {
@@ -305,12 +324,24 @@ pub(crate) async fn handle_key(app: &mut TuiApp, key: KeyCode, client: &ApiClien
         return;
     }
     match key {
+        KeyCode::Esc if view.focus != Focus::List => view.focus = Focus::List,
         KeyCode::Esc => {
             app.wifi_ui.wifi_stations = None;
             app.screen = Screen::Wifi;
         }
+        // The client list and its actions panel are two places; Tab switches.
         KeyCode::Tab | KeyCode::BackTab => {
-            view.focus = input::move_wrapped(&FOCUS, view.focus, key == KeyCode::Tab)
+            view.focus = if view.focus == Focus::List {
+                Focus::Refresh
+            } else {
+                Focus::List
+            };
+        }
+        KeyCode::Left | KeyCode::Up | KeyCode::Right | KeyCode::Down
+            if view.focus != Focus::List =>
+        {
+            let forward = matches!(key, KeyCode::Right | KeyCode::Down);
+            view.focus = input::move_clamped(&FOCUS[1..], view.focus, forward);
         }
         KeyCode::Up | KeyCode::Down => {
             view.focus = Focus::List;
@@ -350,6 +381,48 @@ mod tests {
             raw: Default::default(),
         }
     }
+    #[tokio::test]
+    async fn tab_moves_between_the_client_list_and_its_actions_panel() {
+        let client = ApiClient::new("/nonexistent.sock");
+        let mut app = TuiApp {
+            screen: Screen::WifiStations,
+            wifi_ui: crate::tui::state::WifiUiState {
+                wifi_stations: Some(View {
+                    interface: "wlan1".into(),
+                    stations: vec![station("00:11:22:33:44:55")],
+                    loaded: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let focus = |app: &TuiApp| app.wifi_ui.wifi_stations.as_ref().unwrap().focus;
+        handle_key(&mut app, KeyCode::Tab, &client).await;
+        assert!(focus(&app) == Focus::Refresh);
+        handle_key(&mut app, KeyCode::Right, &client).await;
+        assert!(focus(&app) == Focus::Disconnect);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|frame| render(frame, frame.area(), &mut app))
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(text.contains("Actions · Tab or Esc to go back"));
+        handle_key(&mut app, KeyCode::Esc, &client).await;
+        assert!(focus(&app) == Focus::List);
+        assert_eq!(app.screen, Screen::WifiStations);
+        handle_key(&mut app, KeyCode::Tab, &client).await;
+        handle_key(&mut app, KeyCode::BackTab, &client).await;
+        assert!(focus(&app) == Focus::List);
+    }
+
     #[test]
     fn selection_tracks_mac_and_leases_ignore_expired_or_stale_results() {
         let a = station("00:11:22:33:44:55");

@@ -97,6 +97,16 @@ pub(crate) fn panel(title: &str) -> Block<'static> {
         .border_style(Style::default().fg(theme::BORDER))
 }
 
+/// Bottom actions panel of a list screen. Tab moves focus between the list
+/// and this panel, so its title names the key in both states.
+pub(crate) fn actions_panel(focused: bool) -> Block<'static> {
+    panel(if focused {
+        "Actions · Tab or Esc to go back"
+    } else {
+        "Actions · Tab to select"
+    })
+}
+
 /// Keep offline-save risks visible above editor fields, including while scrolling.
 pub(crate) fn render_offline_intent_warning(frame: &mut ratatui::Frame<'_>, area: Rect) -> Rect {
     let lines = super::logs::wrap_log_message(
@@ -342,7 +352,7 @@ pub(crate) fn render_footer(frame: &mut ratatui::Frame<'_>, area: Rect, app: &Tu
         let mut compact: Vec<_> = help
             .iter()
             .copied()
-            .filter(|(key, _)| matches!(*key, "Enter" | "Esc" | "↑/↓"))
+            .filter(|(key, _)| matches!(*key, "Enter" | "Esc" | "↑/↓" | "Tab"))
             .collect();
         compact.push(("Ctrl+K", "all keys"));
         compact
@@ -443,13 +453,21 @@ pub(crate) fn help_pairs(app: &TuiApp) -> Vec<(&'static str, &'static str)> {
         ]
     } else if app.screen == Screen::Router && app.router.topology.open {
         vec![("Arrows", "scroll"), ("PgUp/Dn", "page"), ("Esc/t", "back")]
+    } else if actions_panel_focused(app)
+        && !(app.screen == Screen::Router && app.router.recovery_blocks_mutations())
+    {
+        vec![
+            ("Arrows", "action"),
+            ("Enter", "activate"),
+            ("Tab/Esc", "list"),
+        ]
     } else if app.screen == Screen::Router && app.router.pane == super::router::RouterPane::Sharing
     {
         vec![
             ("a", "add"),
             ("v", "review"),
             ("↑/↓", "connection"),
-            ("Tab", "focus"),
+            ("Tab", "actions"),
             ("Enter", "activate"),
             ("Esc", "back"),
         ]
@@ -458,15 +476,10 @@ pub(crate) fn help_pairs(app: &TuiApp) -> Vec<(&'static str, &'static str)> {
             ("a", "add"),
             ("v", "review"),
             ("↑/↓", "rule"),
-            ("Tab", "focus"),
+            ("Tab", "actions"),
             ("Enter", "activate"),
             ("Esc", "back"),
         ]
-    } else if app.screen == Screen::Vpn && app.vpn.focus != super::vpn::VpnFocus::List
-        || app.screen == Screen::Log && app.log_view.logs_focus != super::logs::LogFocus::Scroll
-        || app.screen == Screen::Wifi && app.wifi.actions_open
-    {
-        vec![("Arrows", "action"), ("Enter", "activate"), ("Esc", "list")]
     } else if app.screen == Screen::Settings
         && app
             .settings_ui
@@ -498,12 +511,29 @@ pub(crate) fn help_pairs(app: &TuiApp) -> Vec<(&'static str, &'static str)> {
             ("r", "recovery action"),
             ("1/2/3/4", "route section"),
             ("↑/↓", "move"),
-            ("Tab", "focus"),
+            ("Tab", "actions"),
             ("Enter", "activate"),
             ("Esc", "back"),
         ]
     } else {
         screen_help_pairs(app.screen)
+    }
+}
+
+/// Keyboard focus is in the actions panel below a list.
+fn actions_panel_focused(app: &TuiApp) -> bool {
+    match app.screen {
+        Screen::Vpn => app.vpn.focus != super::vpn::VpnFocus::List,
+        Screen::Log => app.log_view.logs_focus != super::logs::LogFocus::Scroll,
+        Screen::Wifi => app.wifi.actions_open,
+        Screen::WifiStations => super::wifi_stations::actions_focused(app),
+        Screen::Router => match app.router.pane {
+            super::router::RouterPane::Sharing | super::router::RouterPane::Ports => {
+                app.router.sharing_actions_focused
+            }
+            _ => app.router.focus == super::router::RouterFocus::Actions,
+        },
+        _ => false,
     }
 }
 
@@ -527,7 +557,8 @@ pub(crate) fn screen_help_pairs(screen: Screen) -> Vec<(&'static str, &'static s
             ("Esc", "quit"),
         ],
         Screen::Wifi => vec![
-            ("↑/↓", "move"),
+            ("↑/↓", "radio"),
+            ("Tab", "actions"),
             ("←/→", "section"),
             ("Enter", "activate"),
             ("Esc", "back"),
@@ -608,7 +639,7 @@ pub(crate) fn screen_help_pairs(screen: Screen) -> Vec<(&'static str, &'static s
             ("n", "share via route"),
             ("↑/↓", "move"),
             ("t", "topology"),
-            ("Tab", "focus"),
+            ("Tab", "actions"),
             ("Enter", "activate"),
             ("Del", "delete"),
             ("Esc", "back"),
@@ -704,6 +735,7 @@ pub(crate) fn screen_help_pairs(screen: Screen) -> Vec<(&'static str, &'static s
         Screen::Log => vec![
             ("2", "daemon logs"),
             ("↑/↓", "scroll"),
+            ("Tab", "actions"),
             ("PgUp/PgDn", "page"),
             ("←/→", "section"),
             ("Enter", "activate"),

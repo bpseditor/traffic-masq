@@ -435,7 +435,11 @@ The TUI keeps operation messages visible; press Ctrl+G to read a full message an
 use Up/Down to scroll it. On main lists, plan reviews, pending screens and
 confirmation dialogs, j/k also move down/up. In Settings these shortcuts work
 outside text editing; in VPN and Log they work with list/scroll focus.
-Tab/Shift+Tab moves focus forward/backward;
+In forms, Tab/Shift+Tab moves focus forward/backward. A list with buttons keeps
+them in an **Actions** panel below it (Routes, Internet sharing, Port forwarding,
+VPN, Wi-Fi, connected devices and Log): Tab or Shift+Tab switches between the list
+and the panel, arrows choose a button, and Esc returns to the list. The panel title
+says which key reaches it.
 Ctrl+P/Ctrl+N selects the previous/next main tab. On Dashboard, Esc asks before
 quitting; press Esc again to stay. Ctrl+C also asks first if a change is waiting
 for confirmation or an unapplied draft would be lost, and a second Ctrl+C always
@@ -727,7 +731,8 @@ selection by MAC; failed observations retain rows with a stale/unavailable label
 **r** refreshes, **d** asks to disconnect the selected client, Enter confirms,
 and Esc cancels. This is deauthentication, not a persistent block. The selected
 MAC is held during confirmation and background refresh is paused for that dialog.
-Tab selects the refresh/disconnect/back buttons; scrolling selects the list.
+Tab switches between the client list and its Refresh/Disconnect/Back actions;
+scrolling selects the list.
 
 ### DHCP client policy editor
 
@@ -765,12 +770,14 @@ The Wi-Fi screen also offers standalone **Saved client profiles** and
 **Saved AP profiles** libraries, even with no interfaces. Create, edit, and delete
 profiles there; select a compatible interface to connect or apply a profile.
 
-Open a radio to see its connection, SSID, observed IPv4 and saved IPv4 policy.
+Select a radio to see its connection, SSID, observed IPv4 and saved IPv4 policy.
 Client actions put **Scan networks**, **Connect saved profile**, and **Disconnect**
 first. Selecting a saved profile opens its IPv4 form directly. AP actions put
 **Configure access point** and **Connected devices** first.
 
-Tab/Shift+Tab moves through radio actions; Esc returns to the same radio. Lists
+The **Actions** panel always shows the actions of the selected radio, followed by
+the profile libraries. Tab or Enter moves into it, arrows choose an action, and
+Tab or Esc returns to the same radio. Lists
 and connection forms keep the selection visible. In the connection form, arrows
 move focus and Enter/Space selects an IP option. The selected policy is shown
 above the choices. Use **Review changes** or Ctrl+O to open the review, then

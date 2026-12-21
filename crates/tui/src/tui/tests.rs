@@ -83,7 +83,7 @@ async fn rollback_click_sends_rollback_request() {
 }
 
 #[tokio::test]
-async fn wifi_click_opens_actions_for_clicked_interface() {
+async fn wifi_click_selects_the_interface_and_shows_its_actions() {
     let mut app = TuiApp {
         screen: Screen::Wifi,
         ..Default::default()
@@ -129,7 +129,7 @@ async fn wifi_click_opens_actions_for_clicked_interface() {
         false,
     )
     .await;
-    assert!(app.wifi.actions_open);
+    assert!(!app.wifi.actions_open);
     assert_eq!(app.wifi.selected_radio, 1);
     terminal
         .draw(|frame| render(frame, &mut app, false))
@@ -143,6 +143,93 @@ async fn wifi_click_opens_actions_for_clicked_interface() {
         .collect();
     assert!(text.contains("Scan networks"));
     assert!(!text.contains("Configure access point"));
+}
+
+fn screen_text(app: &mut TuiApp) -> String {
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+    terminal.draw(|frame| render(frame, app, false)).unwrap();
+    terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|c| c.symbol())
+        .collect()
+}
+
+/// Every list screen with buttons keeps them in the shared actions panel:
+/// Tab and Shift+Tab move between the list and the panel, and its title says so.
+#[tokio::test]
+async fn tab_moves_between_each_list_and_its_actions_panel() {
+    let client = ApiClient::new("/nonexistent.sock");
+    let mut sharing = TuiApp {
+        screen: Screen::Router,
+        ..Default::default()
+    };
+    sharing.router.pane = router::RouterPane::Sharing;
+    let mut wifi = TuiApp {
+        screen: Screen::Wifi,
+        ..Default::default()
+    };
+    wifi.wifi.rows = vec![wifi::WifiRow {
+        execution_available: true,
+        presence: traffic_masq_protocol::InterfacePresence::Present,
+        configured: None,
+        revision: None,
+        interface: "wlan0".into(),
+        role: wifi::WifiRole::Client,
+        ap: None,
+        client: None,
+    }];
+    let screens = [
+        TuiApp {
+            screen: Screen::Vpn,
+            ..Default::default()
+        },
+        TuiApp {
+            screen: Screen::Log,
+            ..Default::default()
+        },
+        TuiApp {
+            screen: Screen::Router,
+            ..Default::default()
+        },
+        sharing,
+        wifi,
+        // Without radios the profile libraries are still reached with Tab.
+        TuiApp {
+            screen: Screen::Wifi,
+            ..Default::default()
+        },
+    ];
+    for mut app in screens {
+        let screen = app.screen;
+        assert!(
+            screen_text(&mut app).contains("Actions · Tab to select"),
+            "{screen:?}"
+        );
+        for back in [KeyCode::Tab, KeyCode::BackTab] {
+            handle_key(&mut app, KeyCode::Tab, &client, false).await;
+            let text = screen_text(&mut app);
+            assert!(
+                text.contains("Actions · Tab or Esc to go back"),
+                "{screen:?}"
+            );
+            assert!(text.contains("Tab/Esc:list"), "{screen:?}");
+            handle_key(&mut app, back, &client, false).await;
+            assert!(
+                screen_text(&mut app).contains("Actions · Tab to select"),
+                "{screen:?}"
+            );
+        }
+        handle_key(&mut app, KeyCode::Tab, &client, false).await;
+        handle_key(&mut app, KeyCode::Esc, &client, false).await;
+        assert_eq!(app.screen, screen);
+        assert!(
+            screen_text(&mut app).contains("Actions · Tab to select"),
+            "{screen:?}"
+        );
+    }
 }
 
 #[test]

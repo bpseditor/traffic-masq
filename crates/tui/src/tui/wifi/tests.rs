@@ -96,7 +96,8 @@ fn radio(name: &str) -> WifiRow {
 fn refresh_preserves_radio_and_action_identity() {
     let mut app = TuiApp::default();
     app.wifi.rows = vec![radio("wlan0"), radio("wlan1")];
-    open_radio(&mut app, 1);
+    select_radio(&mut app, 1);
+    focus_panel(&mut app);
     focus_action(&mut app, 2);
     app.wifi.replace_rows(vec![radio("wlan1")]);
     assert_eq!(app.wifi.selected_radio, 0);
@@ -283,7 +284,7 @@ fn scan(
 }
 
 #[tokio::test]
-async fn ap_options_open_only_on_activation_and_radio_edits_reach_request() {
+async fn ap_actions_show_for_the_selected_radio_and_radio_edits_reach_request() {
     let mut app = TuiApp::default();
     app.wifi.rows.push(WifiRow {
         execution_available: true,
@@ -306,13 +307,16 @@ async fn ap_options_open_only_on_activation_and_radio_edits_reach_request() {
         .iter()
         .map(|c| c.symbol())
         .collect();
-    assert!(!text.contains("Configure access point"));
+    // The panel names the selected radio's actions before it has focus.
+    assert!(text.contains("Configure access point"));
+    assert!(text.contains("Actions · Tab to select"));
     assert_eq!(app.wifi.selected, 0);
     let client = ApiClient::new("/nonexistent.sock");
     handle_wifi_key(&mut app, KeyCode::Down, &client).await;
     assert!(!app.wifi.actions_open);
     handle_wifi_key(&mut app, KeyCode::Up, &client).await;
     handle_wifi_key(&mut app, KeyCode::Enter, &client).await;
+    assert!(app.wifi.actions_open);
     terminal
         .draw(|frame| render_wifi(frame, frame.area(), &mut app))
         .unwrap();
@@ -887,10 +891,13 @@ fn primary_navigation_moves_from_radios_into_role_actions() {
         ..WifiData::default()
     };
     assert_eq!(data.focused_radio().unwrap().interface, "wlan0");
+    // The radio's actions come first, then the profile libraries.
     assert_eq!(
         data.cursor_limit(),
-        data.rows.len() + actions(WifiRole::Client).len() - 1
+        data.rows.len() + actions(WifiRole::Client).len() + LIBRARIES.len() - 1
     );
+    let panel = data.panel_actions();
+    assert_eq!(panel.last().unwrap().1, "Saved AP profiles");
     assert_eq!(actions(WifiRole::Client)[0].1, "Scan networks");
 }
 
@@ -2097,12 +2104,11 @@ fn configured_network_role_determines_wifi_role_before_activation() {
 
 #[test]
 fn profile_libraries_are_navigable_without_radios() {
-    let data = WifiData::default();
-    assert_eq!(data.cursor_limit(), 1);
     let mut app = TuiApp::default();
     focus_action(&mut app, 1);
     assert_eq!(app.wifi.selected, 1);
-    assert!(!app.wifi.actions_open);
+    assert!(app.wifi.actions_open);
+    assert_eq!(app.wifi.cursor_limit(), 1);
 }
 
 #[tokio::test]
@@ -2116,6 +2122,8 @@ async fn standalone_profile_libraries_open_without_interfaces() {
         screen: Screen::Wifi,
         ..Default::default()
     };
+    // Tab reaches the actions panel; its first entry is the client library.
+    handle_wifi_key(&mut app, KeyCode::Tab, &client).await;
     handle_wifi_key(&mut app, KeyCode::Enter, &client).await;
     assert_eq!(app.screen, Screen::WifiProfiles);
     handle_wifi_profiles_key(&mut app, KeyCode::Down, &client).await;
@@ -2594,7 +2602,8 @@ async fn access_point_draft_refreshes_device_without_losing_credentials() {
     handle_wifi_editor_key(&mut app, KeyCode::Enter, &client).await;
     assert_eq!(app.wifi_ui.ap_drafts["wlan0"].passphrase, "draft secret");
     app.wifi.rows = vec![row];
-    open_radio(&mut app, 0);
+    select_radio(&mut app, 0);
+    focus_panel(&mut app);
     let mock = crate::tui::test_api::mock(vec![saved_client_interface_inventory(
         traffic_masq_protocol::InterfacePresence::Present,
     )])
@@ -2633,7 +2642,8 @@ async fn saved_profile_from_radio_opens_ipv4_policy_without_management_menus() {
         ..Default::default()
     };
     app.wifi.rows = vec![radio("wlan0")];
-    open_radio(&mut app, 0);
+    select_radio(&mut app, 0);
+    focus_panel(&mut app);
     focus_action(&mut app, 1);
     handle_wifi_key(&mut app, KeyCode::Enter, &mock.client).await;
     assert_eq!(
@@ -2659,7 +2669,8 @@ fn radio_card_shows_policy_and_frequent_ap_actions_at_both_sizes() {
             ..Default::default()
         };
         app.wifi.rows = vec![row];
-        open_radio(&mut app, 0);
+        select_radio(&mut app, 0);
+        focus_panel(&mut app);
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
         terminal
@@ -2768,7 +2779,8 @@ async fn resumed_ap_draft_refreshes_live_or_offline_mode_and_preserves_secret() 
         };
         app.wifi.rows = vec![row];
         app.wifi_ui.ap_drafts.insert("wlan0".into(), editor);
-        open_radio(&mut app, 0);
+        select_radio(&mut app, 0);
+        focus_panel(&mut app);
         handle_wifi_key(&mut app, KeyCode::Enter, &mock.client).await;
         assert_eq!(app.screen, Screen::WifiEditor);
         let editor = app.wifi_ui.wifi_editor.as_ref().unwrap();
@@ -2917,7 +2929,8 @@ async fn failed_ap_draft_refresh_retains_credentials_and_old_revision() {
         };
         app.wifi.rows = vec![row];
         app.wifi_ui.ap_drafts.insert("wlan0".into(), editor);
-        open_radio(&mut app, 0);
+        select_radio(&mut app, 0);
+        focus_panel(&mut app);
         handle_wifi_key(&mut app, KeyCode::Enter, &mock.client).await;
         assert_eq!(app.screen, Screen::Wifi);
         assert!(app.wifi_ui.wifi_editor.is_none());

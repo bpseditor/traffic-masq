@@ -1530,9 +1530,7 @@ async fn handle_mouse(app: &mut TuiApp, mouse: MouseEvent, client: &ApiClient, d
                                 app.vpn.selected_profile = index;
                                 app.vpn.focus = vpn::VpnFocus::List;
                             }
-                            Screen::Wifi => {
-                                wifi::open_radio(app, index);
-                            }
+                            Screen::Wifi => wifi::select_radio(app, index),
                             Screen::Router => {
                                 if app.router.pane == router::RouterPane::Ports {
                                     app.router.selected_port_forward = index;

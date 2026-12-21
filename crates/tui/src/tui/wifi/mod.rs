@@ -101,41 +101,65 @@ impl WifiData {
         }
     }
 
+    /// The actions panel: the selected radio's actions, then the profile
+    /// libraries. An access point already offers its AP library.
+    fn panel_actions(&self) -> Vec<(PanelAction, &'static str)> {
+        let mut items: Vec<_> = self
+            .focused_radio()
+            .map(|row| {
+                actions(row.role)
+                    .iter()
+                    .map(|(action, label)| (PanelAction::Radio(*action), *label))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let ap_library = items
+            .iter()
+            .any(|(action, _)| *action == PanelAction::Radio(PrimaryAction::ApProfiles));
+        items.extend(
+            LIBRARIES
+                .into_iter()
+                .filter(|(action, _)| !(ap_library && *action == PanelAction::ApProfiles)),
+        );
+        items
+    }
+
+    /// The focused entry of the actions panel, when the panel has focus.
+    fn action_slot(&self) -> Option<usize> {
+        self.actions_open
+            .then(|| self.selected.saturating_sub(self.rows.len()))
+    }
+
     fn replace_rows(&mut self, rows: Vec<WifiRow>) {
-        let library = (!self.actions_open && self.selected >= self.rows.len())
-            .then(|| self.selected - self.rows.len());
+        let action = self
+            .action_slot()
+            .and_then(|slot| self.panel_actions().get(slot).map(|(action, _)| *action));
         let previous = self
             .focused_radio()
             .map(|row| (row.interface.clone(), row.role));
-        let action = self
-            .actions_open
-            .then(|| self.selected.saturating_sub(self.rows.len()));
         let retained = previous.as_ref().and_then(|(name, role)| {
             rows.iter()
                 .position(|row| &row.interface == name && &row.role == role)
         });
         self.rows = rows;
         self.selected_radio = retained.unwrap_or(0);
-        self.actions_open = self.actions_open && retained.is_some();
-        self.selected = if self.actions_open {
-            self.rows.len() + action.unwrap_or(0)
-        } else if let Some(slot) = library {
-            self.rows.len() + slot
-        } else {
-            self.selected_radio
-        }
-        .min(self.cursor_limit());
+        // A radio action belongs to its radio; the libraries outlive any radio.
+        let slot = action
+            .filter(|action| retained.is_some() || !matches!(action, PanelAction::Radio(_)))
+            .and_then(|action| {
+                self.panel_actions()
+                    .iter()
+                    .position(|(item, _)| *item == action)
+            });
+        self.actions_open = slot.is_some();
+        self.selected = slot
+            .map_or(self.selected_radio, |slot| self.rows.len() + slot)
+            .min(self.cursor_limit());
     }
 
     fn cursor_limit(&self) -> usize {
-        if !self.actions_open {
-            return self.rows.len() + 1;
-        }
-        let Some(row) = self.focused_radio() else {
-            return self.rows.len() + 1;
-        };
         if self.actions_open {
-            self.rows.len() + actions(row.role).len() - 1
+            self.rows.len() + self.panel_actions().len().saturating_sub(1)
         } else {
             self.rows.len().saturating_sub(1)
         }
@@ -689,7 +713,7 @@ impl WifiConnectPrompt {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum PrimaryAction {
     Stations,
     ConfigureAp,
@@ -723,6 +747,19 @@ fn actions(role: WifiRole) -> &'static [(PrimaryAction, &'static str)] {
     }
 }
 
+/// An entry of the Wi-Fi actions panel.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PanelAction {
+    Radio(PrimaryAction),
+    ClientProfiles,
+    ApProfiles,
+}
+
+const LIBRARIES: [(PanelAction, &str); 2] = [
+    (PanelAction::ClientProfiles, "Saved client profiles"),
+    (PanelAction::ApProfiles, "Saved AP profiles"),
+];
+
 fn selected_style(selected: bool) -> Style {
     if selected {
         crate::tui::layout::selected_row()
@@ -732,26 +769,20 @@ fn selected_style(selected: bool) -> Style {
 }
 
 pub(crate) fn render_wifi(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiApp) {
+    let panel_actions = app.wifi.panel_actions();
+    let warnings: Vec<_> = panel_actions
+        .iter()
+        .position(|(action, _)| *action == PanelAction::Radio(PrimaryAction::Deactivate))
+        .into_iter()
+        .collect();
+    let bar = super::layout::ActionBar::new(
+        area.width.saturating_sub(2),
+        panel_actions.iter().map(|(_, label)| *label),
+    );
+    let [area, actions_area] = bar.split_panel(area);
     let block = panel("Wi-Fi");
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let radio_actions = app
-        .wifi
-        .focused_radio()
-        .filter(|_| app.wifi.actions_open)
-        .map(|row| actions(row.role));
-    let labels = radio_actions.map_or_else(
-        || vec!["Saved client profiles", "Saved AP profiles"],
-        |items| items.iter().map(|(_, label)| *label).collect(),
-    );
-    let warnings = radio_actions.and_then(|items| {
-        items
-            .iter()
-            .position(|(action, _)| matches!(action, PrimaryAction::Deactivate))
-    });
-    let bar = super::layout::ActionBar::new(inner.width, labels);
-    let [inner, controls] = bar.split(inner);
-    let selected = app.wifi.selected.checked_sub(app.wifi.rows.len());
     let mut lines = Vec::new();
     if let Some(error) = &app.wifi.error {
         lines.push(Line::styled(
@@ -762,7 +793,7 @@ pub(crate) fn render_wifi(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut 
     if app.wifi.rows.is_empty() {
         lines.push(Line::from("No wireless interfaces found."));
         lines.push(Line::styled(
-            "Check the adapter or manage saved profiles below.",
+            "Check the adapter or manage saved profiles in Actions below.",
             Style::default().fg(theme::MUTED),
         ));
     }
@@ -775,68 +806,66 @@ pub(crate) fn render_wifi(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut 
         if let Some(relation) = super::interface_status::relationship(app, &row.interface) {
             lines.push(Line::styled(relation, Style::default().fg(theme::ACCENT)));
         }
-        if app.wifi.actions_open {
-            let ssid = row
-                .client
-                .as_ref()
-                .map(|client| client.spec.ssid.as_str())
-                .or_else(|| row.ap.as_ref().map(|ap| ap.spec.ssid.as_str()))
-                .or_else(|| {
-                    row.configured.as_ref().and_then(|config| {
-                        config
-                            .wifi_client
-                            .as_ref()
-                            .map(|wifi| wifi.ssid.as_str())
-                            .or_else(|| config.wifi.as_ref().map(|wifi| wifi.ssid.as_str()))
+        let ssid = row
+            .client
+            .as_ref()
+            .map(|client| client.spec.ssid.as_str())
+            .or_else(|| row.ap.as_ref().map(|ap| ap.spec.ssid.as_str()))
+            .or_else(|| {
+                row.configured.as_ref().and_then(|config| {
+                    config
+                        .wifi_client
+                        .as_ref()
+                        .map(|wifi| wifi.ssid.as_str())
+                        .or_else(|| config.wifi.as_ref().map(|wifi| wifi.ssid.as_str()))
+                })
+            })
+            .unwrap_or("none");
+        let observed = app
+            .dashboard
+            .interfaces
+            .iter()
+            .find(|status| status.interface.name == row.interface);
+        let addresses = observed
+            .map(|status| {
+                status
+                    .ipv4_addresses
+                    .iter()
+                    .map(|address| format!("{}/{}", address.address, address.prefix_len))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .filter(|value| !value.is_empty());
+        let saved_ip = row
+            .configured
+            .as_ref()
+            .and_then(|config| config.ipv4)
+            .map(|ip| ip.to_string());
+        for detail in [
+            format!("SSID: {ssid}"),
+            format!("IPv4: {}", addresses.as_deref().unwrap_or("not observed")),
+            format!(
+                "Saved IPv4 policy: {}",
+                saved_ip
+                    .as_deref()
+                    .unwrap_or(if row.role == WifiRole::Client {
+                        "DHCP / automatic"
+                    } else {
+                        "no static subnet"
                     })
-                })
-                .unwrap_or("none");
-            let observed = app
-                .dashboard
-                .interfaces
-                .iter()
-                .find(|status| status.interface.name == row.interface);
-            let addresses = observed
-                .map(|status| {
-                    status
-                        .ipv4_addresses
-                        .iter()
-                        .map(|address| format!("{}/{}", address.address, address.prefix_len))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                })
-                .filter(|value| !value.is_empty());
-            let saved_ip = row
-                .configured
-                .as_ref()
-                .and_then(|config| config.ipv4)
-                .map(|ip| ip.to_string());
-            for detail in [
-                format!("SSID: {ssid}"),
-                format!("IPv4: {}", addresses.as_deref().unwrap_or("not observed")),
-                format!(
-                    "Saved IPv4 policy: {}",
-                    saved_ip
-                        .as_deref()
-                        .unwrap_or(if row.role == WifiRole::Client {
-                            "DHCP / automatic"
-                        } else {
-                            "no static subnet"
-                        })
-                ),
-            ] {
-                lines.extend(
-                    super::logs::wrap_log_message(&detail, inner.width as usize)
-                        .into_iter()
-                        .map(Line::from),
-                );
-            }
-            if row.role == WifiRole::Unknown {
-                lines.push(Line::styled(
-                    "Assign input (client) or output (AP) in Interfaces first.",
-                    Style::default().fg(theme::WARN),
-                ));
-            }
+            ),
+        ] {
+            lines.extend(
+                super::logs::wrap_log_message(&detail, inner.width as usize)
+                    .into_iter()
+                    .map(Line::from),
+            );
+        }
+        if row.role == WifiRole::Unknown {
+            lines.push(Line::styled(
+                "Assign input (client) or output (AP) in Interfaces first.",
+                Style::default().fg(theme::WARN),
+            ));
         }
     }
     if let Some(row) = app.wifi.focused_radio() {
@@ -940,18 +969,33 @@ pub(crate) fn render_wifi(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut 
     app.ui.list_count = count;
     app.ui.list_row_height = 1;
     frame.render_widget(Paragraph::new(lines), if count == 0 { inner } else { info });
-    bar.render(frame, controls, &mut app.ui, selected, warnings.as_slice());
+    bar.render_panel(
+        frame,
+        actions_area,
+        &mut app.ui,
+        app.wifi.actions_open,
+        app.wifi.action_slot(),
+        &warnings,
+    );
 }
 
-pub(crate) fn open_radio(app: &mut TuiApp, index: usize) {
+/// Moves focus from the radio list to the first entry of the actions panel.
+fn focus_panel(app: &mut TuiApp) {
+    app.wifi.actions_open = true;
+    app.wifi.selected = app.wifi.rows.len();
+}
+
+/// Selects a radio in the list; its actions show in the panel below.
+pub(crate) fn select_radio(app: &mut TuiApp, index: usize) {
     if index < app.wifi.rows.len() {
         app.wifi.selected_radio = index;
-        app.wifi.actions_open = true;
-        app.wifi.selected = app.wifi.rows.len();
+        app.wifi.actions_open = false;
+        app.wifi.selected = index;
     }
 }
 
 pub(crate) fn focus_action(app: &mut TuiApp, slot: usize) {
+    app.wifi.actions_open = true;
     app.wifi.selected = app.wifi.rows.len() + slot;
 }
 
@@ -962,86 +1006,54 @@ pub(crate) async fn handle_wifi_key(app: &mut TuiApp, key: KeyCode, client: &Api
             app.wifi.selected = app.wifi.selected_radio;
         }
         KeyCode::Esc => app.screen = Screen::Dashboard,
-        KeyCode::Tab | KeyCode::BackTab => {
-            let forward = key == KeyCode::Tab;
-            if !app.wifi.actions_open {
-                open_radio(app, app.wifi.selected_radio);
-                if !forward {
-                    app.wifi.selected = app.wifi.cursor_limit();
-                }
-            } else if (forward && app.wifi.selected >= app.wifi.cursor_limit())
-                || (!forward && app.wifi.selected == app.wifi.rows.len())
-            {
-                app.wifi.actions_open = false;
-                app.wifi.selected = app.wifi.selected_radio;
-            } else if forward {
-                app.wifi.selected += 1;
-            } else {
-                app.wifi.selected = app.wifi.selected.saturating_sub(1);
-            }
+        // The radio list and its actions panel are two places; Tab switches.
+        KeyCode::Tab | KeyCode::BackTab if app.wifi.actions_open => {
+            app.wifi.actions_open = false;
+            app.wifi.selected = app.wifi.selected_radio;
         }
-        KeyCode::Home => {
-            app.wifi.selected = if app.wifi.actions_open {
-                app.wifi.rows.len()
-            } else {
-                0
-            };
-            if !app.wifi.actions_open {
-                app.wifi.selected_radio = 0;
-            }
+        KeyCode::Tab | KeyCode::BackTab => focus_panel(app),
+        KeyCode::Home if app.wifi.actions_open => app.wifi.selected = app.wifi.rows.len(),
+        KeyCode::End if app.wifi.actions_open => app.wifi.selected = app.wifi.cursor_limit(),
+        KeyCode::Up if app.wifi.actions_open && app.wifi.selected == app.wifi.rows.len() => {
+            app.wifi.actions_open = false;
+            app.wifi.selected = app.wifi.selected_radio;
         }
-        KeyCode::End => {
-            app.wifi.selected = app.wifi.cursor_limit();
-            if !app.wifi.actions_open {
-                app.wifi.selected_radio =
-                    app.wifi.selected.min(app.wifi.rows.len().saturating_sub(1));
-            }
+        KeyCode::Up | KeyCode::Left if app.wifi.actions_open => {
+            app.wifi.selected = app.wifi.selected.saturating_sub(1).max(app.wifi.rows.len());
         }
-        KeyCode::Up | KeyCode::Left => {
-            if app.wifi.actions_open && app.wifi.selected == app.wifi.rows.len() {
-                app.wifi.actions_open = false;
-                app.wifi.selected = app.wifi.selected_radio;
-                return;
-            }
-            app.wifi.selected = app.wifi.selected.saturating_sub(1);
-            if app.wifi.selected < app.wifi.rows.len() {
-                app.wifi.selected_radio =
-                    app.wifi.selected.min(app.wifi.rows.len().saturating_sub(1));
-                app.wifi.actions_open = false;
-            }
-        }
-        KeyCode::Down | KeyCode::Right => {
+        KeyCode::Down | KeyCode::Right if app.wifi.actions_open => {
             app.wifi.selected = (app.wifi.selected + 1).min(app.wifi.cursor_limit());
-            if app.wifi.selected < app.wifi.rows.len() {
-                app.wifi.selected_radio =
-                    app.wifi.selected.min(app.wifi.rows.len().saturating_sub(1));
-                app.wifi.actions_open = false;
-            }
         }
+        KeyCode::Home => select_radio(app, 0),
+        KeyCode::End => select_radio(app, app.wifi.rows.len().saturating_sub(1)),
+        KeyCode::Up => select_radio(app, app.wifi.selected_radio.saturating_sub(1)),
+        KeyCode::Down => select_radio(
+            app,
+            (app.wifi.selected_radio + 1).min(app.wifi.rows.len().saturating_sub(1)),
+        ),
         KeyCode::Enter => activate_primary(app, client).await,
         _ => {}
     }
 }
 
 async fn activate_primary(app: &mut TuiApp, client: &ApiClient) {
-    if !app.wifi.actions_open && app.wifi.selected >= app.wifi.rows.len() {
-        if app.wifi.selected == app.wifi.rows.len() {
-            open_profiles(app, client, String::new(), WifiProfilesMode::Menu).await;
-        } else {
-            ap_profiles::open_ap_profiles(app, client, String::new(), WifiProfilesMode::Menu).await;
-        }
-        return;
-    }
-    let Some(row) = app.wifi.focused_radio().cloned() else {
+    let Some(slot) = app.wifi.action_slot() else {
+        focus_panel(app);
         return;
     };
-    if app.wifi.selected < app.wifi.rows.len() {
-        open_radio(app, app.wifi.selected);
-
-        return;
-    }
-    let slot = app.wifi.selected - app.wifi.rows.len();
-    let Some((action, _)) = actions(row.role).get(slot).copied() else {
+    let action = match app.wifi.panel_actions().get(slot) {
+        Some((PanelAction::Radio(action), _)) => *action,
+        Some((PanelAction::ClientProfiles, _)) => {
+            open_profiles(app, client, String::new(), WifiProfilesMode::Menu).await;
+            return;
+        }
+        Some((PanelAction::ApProfiles, _)) => {
+            ap_profiles::open_ap_profiles(app, client, String::new(), WifiProfilesMode::Menu).await;
+            return;
+        }
+        None => return,
+    };
+    let Some(row) = app.wifi.focused_radio().cloned() else {
         return;
     };
     if row.presence != traffic_masq_protocol::InterfacePresence::Present

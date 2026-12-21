@@ -399,7 +399,7 @@ pub(crate) fn render_router(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mu
         );
     }
 
-    let actions_block = panel("Actions");
+    let actions_block = crate::tui::layout::actions_panel(router.focus == RouterFocus::Actions);
     let actions_inner = actions_block.inner(chunks[2]);
     frame.render_widget(actions_block, chunks[2]);
 

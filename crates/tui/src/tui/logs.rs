@@ -150,17 +150,14 @@ pub(crate) fn focus_action(app: &mut TuiApp, slot: usize) {
 }
 
 fn render_log_actions(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiApp) {
-    let block = panel("Actions");
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
     let selected = LOG_ACTIONS
         .iter()
         .position(|f| app.log_view.logs_focus == *f);
-    super::layout::ActionBar::new(inner.width, LOG_ACTION_LABELS).render(
+    super::layout::ActionBar::new(area.width.saturating_sub(2), LOG_ACTION_LABELS).render_panel(
         frame,
-        inner,
+        area,
         &mut app.ui,
+        selected.is_some(),
         selected,
         &[1],
     );
@@ -319,9 +316,10 @@ pub(crate) fn handle_log_key(app: &mut TuiApp, key: KeyCode) {
     };
     match key {
         KeyCode::Tab | KeyCode::BackTab => {
-            let fields = [LogFocus::Scroll, LogFocus::Export, LogFocus::Clear];
-            app.log_view.logs_focus =
-                super::input::move_wrapped(&fields, app.log_view.logs_focus, key == KeyCode::Tab);
+            app.log_view.logs_focus = match app.log_view.logs_focus {
+                LogFocus::Scroll => LogFocus::Export,
+                LogFocus::Export | LogFocus::Clear => LogFocus::Scroll,
+            };
         }
         KeyCode::Esc if app.log_view.logs_focus != LogFocus::Scroll => {
             app.log_view.logs_focus = LogFocus::Scroll;

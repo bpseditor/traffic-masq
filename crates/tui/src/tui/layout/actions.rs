@@ -58,6 +58,33 @@ impl ActionBar {
         Layout::vertical([Constraint::Min(0), Constraint::Length(self.height())]).areas(area)
     }
 
+    /// Splits a list screen into its content and a bordered actions panel
+    /// sized for this row; render the row there with [`Self::render_panel`].
+    pub(crate) fn split_panel(&self, area: Rect) -> [Rect; 2] {
+        Layout::vertical([
+            Constraint::Min(0),
+            Constraint::Length(self.height().saturating_add(2)),
+        ])
+        .areas(area)
+    }
+
+    /// Renders the row inside the shared actions panel. `focused` means
+    /// keyboard focus is in the panel rather than in the list above it.
+    pub(crate) fn render_panel(
+        self,
+        frame: &mut ratatui::Frame<'_>,
+        area: Rect,
+        ui: &mut UiLayout,
+        focused: bool,
+        selected: Option<usize>,
+        warnings: &[usize],
+    ) {
+        let block = actions_panel(focused);
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        self.render(frame, inner, ui, selected.filter(|_| focused), warnings);
+    }
+
     pub(crate) fn render(
         self,
         frame: &mut ratatui::Frame<'_>,

@@ -393,18 +393,12 @@ pub(crate) fn render_list(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut 
     app.ui.list_row_height = row_height as u16;
     app.ui.list_count = rules.len();
     app.ui.list_scroll_offset = scroll;
-    let block = panel("Actions");
-    let inner = block.inner(chunks[2]);
-    frame.render_widget(block, chunks[2]);
-    let selected = app
-        .router
-        .sharing_actions_focused
-        .then_some(app.router.sharing_action);
-    super::layout::ActionBar::new(inner.width, ACTIONS).render(
+    super::layout::ActionBar::new(chunks[2].width.saturating_sub(2), ACTIONS).render_panel(
         frame,
-        inner,
+        chunks[2],
         &mut app.ui,
-        selected,
+        app.router.sharing_actions_focused,
+        Some(app.router.sharing_action),
         &[2],
     );
 }
