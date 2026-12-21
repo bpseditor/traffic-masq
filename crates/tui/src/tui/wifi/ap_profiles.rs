@@ -85,9 +85,7 @@ pub(super) async fn open_ap_profiles(
             });
             app.screen = Screen::WifiApProfiles;
         }
-        Ok(Response::WifiError { detail }) => {
-            app.push_message(LogLevel::Error, format!("{detail:?}"))
-        }
+        Ok(Response::WifiError { detail }) => app.push_message(LogLevel::Error, detail.to_string()),
         Ok(response) => report_unexpected(app, response),
         Err(error) => app.push_message(LogLevel::Error, error.to_string()),
     }
@@ -206,14 +204,12 @@ pub(crate) fn render_wifi_ap_profiles(
         return;
     }
     let target = view.profiles.get(view.selected_profile);
-    let title = format!(
-        "Saved AP profiles — {}",
-        if view.interface.is_empty() {
-            "library"
-        } else {
-            &view.interface
+    let title = match (view.mode, target) {
+        (WifiProfilesMode::ProfileActions, Some(profile)) => {
+            format!("Wi-Fi · AP profile {}", profile.id)
         }
-    );
+        _ => "Wi-Fi · Saved AP profiles".into(),
+    };
     let block = panel(&title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -280,7 +276,7 @@ pub(crate) fn render_wifi_ap_profiles(
     app.ui.list_count = labels.len();
     app.ui.list_row_height = 1;
     app.ui.list_scroll_offset = offset;
-    let lines: Vec<Line<'_>> = labels
+    let lines: Vec<Line<'static>> = labels
         .into_iter()
         .enumerate()
         .skip(offset)
@@ -291,7 +287,10 @@ pub(crate) fn render_wifi_ap_profiles(
             )
         })
         .collect();
-    frame.render_widget(Paragraph::new(lines), list_area);
+    frame.render_widget(
+        Paragraph::new(crate::tui::layout::highlight_focus(lines, list_area.width)),
+        list_area,
+    );
 }
 
 pub(crate) async fn handle_wifi_ap_profiles_key(
@@ -351,7 +350,7 @@ pub(crate) async fn handle_wifi_ap_profiles_key(
                     open_ap_profiles(app, client, interface, WifiProfilesMode::Management).await;
                 }
                 Ok(Response::WifiError { detail }) => {
-                    app.push_message(LogLevel::Error, format!("{detail:?}"))
+                    app.push_message(LogLevel::Error, detail.to_string())
                 }
                 Ok(response) => report_unexpected(app, response),
                 Err(error) => app.push_message(LogLevel::Error, error.to_string()),
@@ -446,7 +445,7 @@ pub(crate) async fn handle_wifi_ap_profiles_key(
                                 app.push_message(LogLevel::Info, "AP profile applied tentatively; confirm before the rollback timer expires");
                             }
                             Ok(Response::WifiError { detail }) => {
-                                app.push_message(LogLevel::Error, format!("{detail:?}"))
+                                app.push_message(LogLevel::Error, detail.to_string())
                             }
                             Ok(response) => report_unexpected(app, response),
                             Err(error) => app.push_message(LogLevel::Error, error.to_string()),

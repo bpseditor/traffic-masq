@@ -25,7 +25,7 @@ fn wrapped_topology_preserves_text_styles_and_unicode_width() {
 fn explicit_forwarding_keeps_selected_route_section() {
     let mut router = RouterData::default();
     router.proposed_router_config.forwarding = Some(vec![]);
-    let lines = topology_lines(&router, true);
+    let lines = topology_lines(&router);
     assert!(lines
         .iter()
         .any(|line| line.to_string().contains("Selected route")));
@@ -141,9 +141,9 @@ fn topology_render_button_bounds_and_hitbox() {
     assert_eq!(app.ui.buttons.len(), 1);
     let (btn_rect, slot) = app.ui.buttons[0];
     assert_eq!(slot, 6);
-    assert_eq!(btn_rect.width, 23); // "[Back: t / Esc / Enter]".len()
+    assert_eq!(btn_rect.width, 6); // "[Back]".len()
     assert!(crate::tui::layout::point_in_rect(
-        (btn_rect.x + 22, btn_rect.y),
+        (btn_rect.x + 5, btn_rect.y),
         btn_rect
     ));
 }
@@ -151,7 +151,7 @@ fn topology_render_button_bounds_and_hitbox() {
 #[test]
 fn topology_lines_rendering_states() {
     let mut router = RouterData::default();
-    let lines = topology_lines(&router, false);
+    let lines = topology_lines(&router);
     let text: String = lines
         .iter()
         .flat_map(|l| l.spans.iter().map(|s| s.content.as_ref()))
@@ -163,7 +163,7 @@ fn topology_lines_rendering_states() {
 
     // Warning when loaded is false
     router.topology.loaded = false;
-    let lines_unloaded = topology_lines(&router, false);
+    let lines_unloaded = topology_lines(&router);
     let text_unloaded: String = lines_unloaded
         .iter()
         .flat_map(|l| l.spans.iter().map(|s| s.content.as_ref()))
@@ -173,7 +173,7 @@ fn topology_lines_rendering_states() {
 
     // Warning when staged is true
     router.staged = true;
-    let lines_staged = topology_lines(&router, false);
+    let lines_staged = topology_lines(&router);
     let text_staged: String = lines_staged
         .iter()
         .flat_map(|l| l.spans.iter().map(|s| s.content.as_ref()))
@@ -193,7 +193,11 @@ fn explicit_forwarding_does_not_hide_chain_or_uplink() {
     router.proposed_router_config.vpn_chain = vec![traffic_masq_protocol::VpnHopConfigView {
         profile_name: "exit.conf".into(),
     }];
-    let text = topology_lines(&router, true)
+    let app = TuiApp {
+        router,
+        ..Default::default()
+    };
+    let text = diagram::lines(&app, 78)
         .iter()
         .map(ToString::to_string)
         .collect::<Vec<_>>()
@@ -202,4 +206,120 @@ fn explicit_forwarding_does_not_hide_chain_or_uplink() {
     assert!(text.contains("VPN: tm-wg-0"));
     assert!(text.contains("Profile: exit.conf"));
     assert!(text.contains("Uplink: wan0"));
+}
+
+fn link(
+    name: &str,
+    index: u32,
+    up: bool,
+    address: &str,
+) -> traffic_masq_protocol::InterfaceStatusView {
+    serde_json::from_value(serde_json::json!({
+        "interface": {"name": name, "index": index, "is_up": up},
+        "ipv4_addresses": [{"interface_index": index, "address": address, "prefix_len": 24}],
+    }))
+    .unwrap()
+}
+
+fn rule(from: &str, to: &str, masquerade: bool) -> traffic_masq_protocol::ForwardingConfigView {
+    traffic_masq_protocol::ForwardingConfigView {
+        source_subnet: None,
+        from: from.into(),
+        to: to.into(),
+        masquerade,
+    }
+}
+
+fn diagram_text(app: &TuiApp, width: u16) -> String {
+    let lines = diagram::lines(app, width);
+    assert!(
+        lines.iter().all(|line| line.width() <= usize::from(width)),
+        "nothing may wrap and break the boxes"
+    );
+    lines
+        .iter()
+        .map(|line| line.to_string().trim_end().to_owned())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn diagram_joins_two_networks_into_one_exit() {
+    let mut app = TuiApp::default();
+    app.router.topology.loaded = true;
+    app.dashboard.interfaces = vec![
+        link("lan0", 1, true, "192.168.50.1"),
+        link("lan1", 2, true, "192.168.60.1"),
+        link("wan0", 3, true, "203.0.113.10"),
+    ];
+    app.router.proposed_router_config.forwarding = Some(vec![
+        rule("lan0", "wan0", true),
+        rule("lan1", "wan0", false),
+    ]);
+    let text = diagram_text(&app, 78);
+    assert_eq!(text.matches("● wan0").count(), 1, "{text}");
+    for expected in [
+        "├── NAT ───╮",
+        "├─ no NAT ─╯",
+        "├────▶",
+        "192.168.60.1/24",
+        "No default route",
+    ] {
+        assert!(text.contains(expected), "{expected}\n{text}");
+    }
+    assert!(!text.contains("┄ Internet"), "no route, no Internet edge");
+}
+
+#[test]
+fn diagram_marks_broken_links_and_keeps_separate_exits() {
+    let mut app = TuiApp::default();
+    app.dashboard.interfaces = vec![
+        link("lan0", 1, false, "192.168.50.1"),
+        link("wan0", 2, true, "203.0.113.10"),
+        link("wan1", 3, true, "198.51.100.10"),
+    ];
+    app.router.proposed_router_config.forwarding =
+        Some(vec![rule("lan0", "wan0", true), rule("lan0", "wan1", true)]);
+    for width in [70, 78, 118, 200] {
+        let text = diagram_text(&app, width);
+        assert_eq!(text.matches("✕ lan0").count(), 2, "{text}");
+        assert!(text.contains("Device down"), "{text}");
+        assert!(text.contains(" down ─"), "{text}");
+        assert!(!text.contains(" NAT "), "{text}");
+    }
+}
+
+#[test]
+fn diagram_clips_long_and_wide_names_without_moving_borders() {
+    let mut app = TuiApp::default();
+    app.router.proposed_router_config.forwarding = Some(vec![rule(
+        "東京東京東京東京東京東京",
+        "a-very-long-interface-name",
+        true,
+    )]);
+    let lines = diagram::lines(&app, 70);
+    let tops: Vec<_> = lines
+        .iter()
+        .filter(|line| line.to_string().contains('╮'))
+        .map(Line::width)
+        .collect();
+    assert!(!tops.is_empty());
+    assert!(tops.iter().all(|width| *width == 70));
+}
+
+#[test]
+fn diagram_marks_rules_that_are_only_in_the_draft() {
+    let mut app = TuiApp::default();
+    app.dashboard.interfaces = vec![
+        link("lan0", 1, true, "192.168.50.1"),
+        link("lan1", 2, true, "192.168.60.1"),
+        link("wan0", 3, true, "203.0.113.10"),
+    ];
+    app.router.proposed_router_config.forwarding = Some(vec![rule("lan0", "wan0", true)]);
+    app.router.saved_router_config = Some(app.router.proposed_router_config.clone());
+    app.router.proposed_router_config.forwarding =
+        Some(vec![rule("lan0", "wan0", true), rule("lan1", "wan0", true)]);
+    let text = diagram_text(&app, 78);
+    assert_eq!(text.matches(" NAT ").count(), 1, "{text}");
+    assert_eq!(text.matches(" draft ").count(), 1, "{text}");
 }

@@ -117,7 +117,7 @@ fn profile_state(app: &TuiApp, name: &str) -> String {
             }
         }
     };
-    format!("{tunnel} | {chain}")
+    format!("{tunnel} · {chain}")
 }
 
 fn connection_state(app: &TuiApp, name: &str) -> &'static str {
@@ -408,6 +408,10 @@ pub(super) fn confirmation(app: &TuiApp) -> Option<super::confirmation::Dialog> 
     })
 }
 
+fn hint(text: &'static str) -> Line<'static> {
+    Line::styled(text, Style::default().fg(theme::MUTED))
+}
+
 pub(crate) fn render_vpn(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiApp) {
     if let Some(dialog) = confirmation(app) {
         dialog.render(
@@ -420,9 +424,9 @@ pub(crate) fn render_vpn(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut T
         return;
     }
     let block = panel(match app.screen {
-        Screen::VpnProfile => "VPN profile",
-        Screen::VpnSettings => "VPN settings",
-        _ => "VPN profiles",
+        Screen::VpnProfile => "VPN · Profile",
+        Screen::VpnSettings => "VPN · Settings",
+        _ => "VPN",
     });
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -493,7 +497,7 @@ pub(crate) fn render_vpn(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut T
                 settings.profile.as_deref().unwrap_or("disabled")
             )));
             lines.push(Line::from(format!(
-                "Attempts: {} | After failure: {}",
+                "Attempts: {} · After failure: {}",
                 settings.attempts,
                 if settings.fallback_direct {
                     "disconnect and use direct uplink"
@@ -501,24 +505,22 @@ pub(crate) fn render_vpn(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut T
                     "do nothing"
                 }
             )));
-            lines.push(Line::from(
+            lines.push(hint(
                 "Toggle uses the selected profile. Attempts cycles 1–20.",
             ));
-            lines.push(Line::from(
+            lines.push(hint(
                 "Checks handshake; enables runtime keepalive every 25s.",
             ));
-            lines.push(Line::from(
-                "Standalone VPN only; saved chains are not changed.",
-            ));
+            lines.push(hint("Standalone VPN only; saved chains are not changed."));
         } else {
             lines.push(Line::from("Autoconnect settings unavailable; refresh."));
         }
         lines.push(Line::from(""));
         lines.extend([
-            Line::from("Enable/disable requires confirmation; without it, changes roll back."),
-            Line::from("To disable: remove the saved chain in Route, select Direct policy,"),
-            Line::from("then disconnect the standalone tunnel. This is not an emergency stop."),
-            Line::from("Saved profiles remain in the library while VPN is disabled."),
+            hint("Enable/disable requires confirmation; without it, changes roll back."),
+            hint("To disable: remove the saved chain in Route, select Direct policy,"),
+            hint("then disconnect the standalone tunnel. This is not an emergency stop."),
+            hint("Saved profiles remain in the library while VPN is disabled."),
         ]);
     } else if app.screen == Screen::VpnProfile {
         if let Some(name) = selected_name(app) {
@@ -534,7 +536,7 @@ pub(crate) fn render_vpn(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut T
             for path in &app.vpn.transport_paths {
                 lines.push(Line::from(path.clone()));
             }
-            lines.push(Line::from(
+            lines.push(hint(
                 "Traffic routing and VPN chains are configured in Route.",
             ));
             if app.router.staged {
@@ -556,9 +558,7 @@ pub(crate) fn render_vpn(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut T
                     }
                 )));
             }
-            lines.push(Line::from(
-                "Connect/disconnect uses a confirmed router transaction. Chain tunnels are separate.",
-            ));
+            lines.push(hint("Connect/disconnect uses a confirmed router transaction. Chain tunnels are separate."));
             if let Some(active) = &app.vpn.active {
                 if active.profile_name != name && app.vpn.status_known {
                     lines.push(Line::from(format!(
@@ -567,9 +567,6 @@ pub(crate) fn render_vpn(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut T
                     )));
                 }
             }
-            lines.push(Line::from(
-                "Additional action: delete saved profile (confirmation required).",
-            ));
         }
     } else {
         if !app.vpn.profiles_known {
@@ -597,9 +594,9 @@ pub(crate) fn render_vpn(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut T
         app.ui.list_scroll_offset = scroll;
         if app.vpn.profiles.is_empty() {
             lines.push(Line::from(if app.vpn.profiles_known {
-                "(none imported)"
+                "No profiles yet. Choose Import or Create."
             } else {
-                "(library unavailable)"
+                "Profile library unavailable."
             }));
         }
         for (index, profile) in app
@@ -631,6 +628,7 @@ pub(crate) fn render_vpn(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut T
     } else {
         super::layout::wrap_lines(lines, content.width)
     };
+    let lines = super::layout::highlight_focus(lines, content.width);
     frame.render_widget(Paragraph::new(lines), content);
     bar.render(frame, controls, &mut app.ui, selected, &warnings);
 }
@@ -641,21 +639,18 @@ pub(crate) fn render_vpn_import(frame: &mut ratatui::Frame<'_>, area: Rect, app:
         return;
     };
     let block = panel(if editor.manual.is_some() {
-        "Create VPN profile"
+        "VPN · Create profile"
     } else {
-        "Import VPN profile"
+        "VPN · Import profile"
     });
     let inner = block.inner(area);
-    let style = Style::default().fg(theme::ACCENT);
+    let style = Style::default();
     let mut lines = Vec::new();
     let mut interactions = Vec::new();
     let mut buttons = Vec::new();
     if let Some((directory, names)) = &editor.sources {
         lines.push(Line::from(format!("WireGuard configs: {directory}")));
-        lines.push(Line::from(
-            "Up/Down: select | Tab: actions | Enter/Space: open",
-        ));
-        let visible_rows = inner.height.saturating_sub(6).max(1) as usize;
+        let visible_rows = inner.height.saturating_sub(4).max(1) as usize;
         let start = editor.selected_source.saturating_sub(visible_rows - 1);
         if names.is_empty() {
             lines.push(Line::from(
@@ -780,9 +775,6 @@ pub(crate) fn render_vpn_import(frame: &mut ratatui::Frame<'_>, area: Rect, app:
     if editor.sources.is_none() && editor.forwarding_enabled {
         lines.push(Line::from("All forwarding fields are required."));
     }
-    lines.push(Line::from(
-        "Arrows/Tab: focus | Enter/Space: action | Esc: cancel",
-    ));
     let bar = super::layout::ActionBar::mapped(inner.width, buttons);
     let [inner, controls] = bar.split(inner);
     let selected = editor
@@ -799,6 +791,7 @@ pub(crate) fn render_vpn_import(frame: &mut ratatui::Frame<'_>, area: Rect, app:
         }
     }
     frame.render_widget(block, area);
+    let lines = super::layout::highlight_focus(lines, inner.width);
     frame.render_widget(Paragraph::new(lines).scroll((offset, 0)), inner);
     bar.render(frame, controls, &mut app.ui, selected, &[]);
 }
@@ -1067,7 +1060,10 @@ async fn set_vpn_enabled(app: &mut TuiApp, client: &ApiClient, enabled: bool) ->
         Ok(Response::Error { message }) => app.push_message(LogLevel::Error, message),
         Ok(response) => app.push_message(
             LogLevel::Error,
-            format!("Unexpected response: {response:?}"),
+            format!(
+                "Unexpected response: {}",
+                crate::tui::api::describe(&response)
+            ),
         ),
         Err(error) => app.push_message(LogLevel::Error, error.to_string()),
     }
@@ -1239,7 +1235,10 @@ pub(crate) async fn load_vpn_data(app: &mut TuiApp, client: &ApiClient) {
         Ok(Response::VpnConfig { enabled }) => app.vpn.enabled = Some(enabled),
         result => app.push_message(
             LogLevel::Warn,
-            format!("VPN availability unavailable: {result:?}"),
+            format!(
+                "VPN availability unavailable: {}",
+                crate::tui::api::describe_result(&result)
+            ),
         ),
     }
     match profiles {
@@ -1258,7 +1257,10 @@ pub(crate) async fn load_vpn_data(app: &mut TuiApp, client: &ApiClient) {
         Ok(Response::VpnError { detail }) => app.vpn.error = Some(detail),
         result => app.push_message(
             LogLevel::Warn,
-            format!("VPN profile library unavailable: {result:?}"),
+            format!(
+                "VPN profile library unavailable: {}",
+                crate::tui::api::describe_result(&result)
+            ),
         ),
     }
     if let Some(status) = status {
@@ -1280,7 +1282,10 @@ fn accept_vpn_chain_usage(app: &mut TuiApp, result: anyhow::Result<Response>) {
         Ok(Response::RouterConfig { config }) => app.vpn.chain = Some(config.vpn_chain),
         result => app.push_message(
             LogLevel::Warn,
-            format!("VPN chain usage unavailable: {result:?}"),
+            format!(
+                "VPN chain usage unavailable: {}",
+                crate::tui::api::describe_result(&result)
+            ),
         ),
     }
 }
@@ -1300,7 +1305,10 @@ fn accept_vpn_status(app: &mut TuiApp, result: anyhow::Result<Response>) {
         Ok(Response::VpnError { detail }) => app.vpn.error = Some(detail),
         result => app.push_message(
             LogLevel::Warn,
-            format!("VPN connection status unavailable: {result:?}"),
+            format!(
+                "VPN connection status unavailable: {}",
+                crate::tui::api::describe_result(&result)
+            ),
         ),
     }
 }
@@ -1374,7 +1382,10 @@ async fn vpn_activate_selected(app: &mut TuiApp, client: &ApiClient) {
         }
         Ok(response) => app.push_message(
             LogLevel::Error,
-            format!("Unexpected response: {response:?}"),
+            format!(
+                "Unexpected response: {}",
+                crate::tui::api::describe(&response)
+            ),
         ),
         Err(error) => app.push_message(LogLevel::Error, error.to_string()),
     }
@@ -1411,7 +1422,10 @@ async fn vpn_deactivate(app: &mut TuiApp, client: &ApiClient) {
         }
         Ok(response) => app.push_message(
             LogLevel::Error,
-            format!("Unexpected response: {response:?}"),
+            format!(
+                "Unexpected response: {}",
+                crate::tui::api::describe(&response)
+            ),
         ),
         Err(error) => app.push_message(LogLevel::Error, error.to_string()),
     }
@@ -1456,10 +1470,27 @@ async fn vpn_delete_profile(app: &mut TuiApp, client: &ApiClient, name: String) 
         }
         Ok(response) => app.push_message(
             LogLevel::Error,
-            format!("Unexpected response: {response:?}"),
+            format!(
+                "Unexpected response: {}",
+                crate::tui::api::describe(&response)
+            ),
         ),
         Err(error) => app.push_message(LogLevel::Error, error.to_string()),
     }
+}
+
+/// Profiles are stored as files, so the daemon requires a `.conf` name. Accept a
+/// plain name, and reuse the name of the imported file when none is given.
+fn profile_file_name(name: &str, path: Option<&str>) -> Option<String> {
+    let name = match name.trim() {
+        "" => std::path::Path::new(path?).file_name()?.to_str()?,
+        name => name,
+    };
+    Some(if name.ends_with(".conf") {
+        name.to_owned()
+    } else {
+        format!("{name}.conf")
+    })
 }
 
 pub(crate) async fn vpn_import_submit(app: &mut TuiApp, client: &ApiClient) {
@@ -1528,21 +1559,25 @@ pub(crate) async fn vpn_import_submit(app: &mut TuiApp, client: &ApiClient) {
             }
             Ok(response) => app.push_message(
                 LogLevel::Error,
-                format!("Unexpected response: {response:?}"),
+                format!(
+                    "Unexpected response: {}",
+                    crate::tui::api::describe(&response)
+                ),
             ),
             Err(error) => app.push_message(LogLevel::Error, error.to_string()),
         }
         return;
     }
-    let name = editor.name.trim().to_string();
     let path = editor.path.trim().to_string();
-    if name.is_empty() || (editor.manual.is_none() && editor.config.is_none() && path.is_empty()) {
-        app.push_message(
-            LogLevel::Warn,
-            "Both profile name and file path are required",
-        );
+    let from_file = editor.manual.is_none() && editor.config.is_none();
+    if from_file && path.is_empty() {
+        app.push_input_error("Enter the path of a WireGuard .conf file");
         return;
     }
+    let Some(name) = profile_file_name(&editor.name, from_file.then_some(path.as_str())) else {
+        app.push_input_error("Enter a profile name");
+        return;
+    };
 
     let mut contents = if let Some(config) = &editor.config {
         config.to_string()
@@ -1584,13 +1619,16 @@ pub(crate) async fn vpn_import_submit(app: &mut TuiApp, client: &ApiClient) {
         }
         Ok(response) => app.push_message(
             LogLevel::Error,
-            format!("Unexpected response: {response:?}"),
+            format!(
+                "Unexpected response: {}",
+                crate::tui::api::describe(&response)
+            ),
         ),
         Err(error) => app.push_message(LogLevel::Error, error.to_string()),
     }
 }
 
-fn describe_vpn_error(detail: &VpnErrorDetail) -> String {
+pub(crate) fn describe_vpn_error(detail: &VpnErrorDetail) -> String {
     match detail {
         VpnErrorDetail::VpnDisabled => "VPN is disabled; enable it in VPN settings".to_string(),
         VpnErrorDetail::NotFound { name } => format!("Profile '{name}' not found"),

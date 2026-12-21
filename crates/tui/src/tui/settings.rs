@@ -1,6 +1,6 @@
 use crossterm::event::KeyCode;
-use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use zeroize::Zeroize;
@@ -101,7 +101,7 @@ const SECURITY_ACCESS_LABEL: &str = "HTTPS access settings";
 const SECURITY_RELOAD_LABEL: &str = "Reload";
 
 fn note(text: impl Into<String>, style: Style) -> Line<'static> {
-    Line::styled(format!("\tNote: {}", text.into()), style)
+    Line::styled(format!("    {}", text.into()), style)
 }
 
 pub(super) fn confirmation(app: &TuiApp) -> Option<super::confirmation::Dialog> {
@@ -170,37 +170,19 @@ pub(crate) fn render_settings(frame: &mut ratatui::Frame<'_>, area: Rect, app: &
 
     let mut lines = vec![
         Line::from(format!(
-            "Current process: rollback timeout {}s",
+            "Rollback timeout in use: {} seconds",
             editor.active.rollback_timeout_seconds
         )),
+        super::layout::saved_state(editor.override_active, editor.restart_required),
         Line::from(""),
-        Line::styled(
-            format!(
-                "Saved override: {} | restart required: {}",
-                editor.override_active, editor.restart_required
-            ),
-            Style::default().fg(if editor.restart_required {
-                theme::WARN
-            } else {
-                theme::GOOD
-            }),
-        ),
         text_row(
             "Rollback timeout after restart (seconds)",
             &editor.rollback_timeout_input,
             SettingsField::RollbackTimeout,
-            Style::default().fg(theme::ACCENT),
+            Style::default(),
         ),
         note(
             "Saved immediately; takes effect after restarting traffic-masqd.",
-            Style::default().fg(theme::WARN),
-        ),
-        note(
-            if editor.is_editing() {
-                "←/→ move cursor · 0-9 edit · Enter: next"
-            } else {
-                "Tab/Enter: next · type digits to edit"
-            },
             Style::default().fg(theme::MUTED),
         ),
         Line::from(""),
@@ -211,34 +193,26 @@ pub(crate) fn render_settings(frame: &mut ratatui::Frame<'_>, area: Rect, app: &
     lines.push(row(
         format!(
             "Remember session: {}",
-            if editor.remember_session {
-                "enabled"
-            } else {
-                "disabled"
-            }
+            if editor.remember_session { "on" } else { "off" }
         ),
         SettingsField::RememberSession,
-        Style::default().fg(theme::ACCENT),
+        Style::default(),
     ));
     button_rows.push((lines.len() as u16, "Remember for (minutes):", 5));
     lines.push(text_row(
         "Remember for (minutes)",
         &editor.remember_minutes_input,
         SettingsField::RememberMinutes,
-        Style::default().fg(theme::ACCENT),
+        Style::default(),
     ));
     button_rows.push((lines.len() as u16, "DHCP client tab: enabled", 8));
     lines.push(row(
         format!(
             "DHCP client tab: {}",
-            if editor.show_dhcp_client {
-                "enabled"
-            } else {
-                "disabled"
-            }
+            if editor.show_dhcp_client { "on" } else { "off" }
         ),
         SettingsField::ShowDhcpClient,
-        Style::default().fg(theme::ACCENT),
+        Style::default(),
     ));
     button_rows.push((
         lines.len() as u16,
@@ -249,13 +223,13 @@ pub(crate) fn render_settings(frame: &mut ratatui::Frame<'_>, area: Rect, app: &
         format!(
             "Automatic MAC for new interfaces: {}",
             if editor.randomize_mac_default {
-                "enabled"
+                "on"
             } else {
-                "disabled"
+                "off"
             }
         ),
         SettingsField::RandomizeMacDefault,
-        Style::default().fg(theme::ACCENT),
+        Style::default(),
     ));
     lines.push(note(
         "Sets the initial checkbox for new interfaces; saved interface policies take precedence.",
@@ -265,7 +239,7 @@ pub(crate) fn render_settings(frame: &mut ratatui::Frame<'_>, area: Rect, app: &
     lines.push(row(
         "Save TUI preferences (applies now)".into(),
         SettingsField::SaveSession,
-        Style::default().fg(theme::ACCENT),
+        Style::default(),
     ));
     lines.push(note(
         "Duration starts at password entry; daemon expiry may be earlier.",
@@ -277,21 +251,21 @@ pub(crate) fn render_settings(frame: &mut ratatui::Frame<'_>, area: Rect, app: &
     lines.push(row(
         SECURITY_PASSWORD_LABEL.to_string(),
         SettingsField::ChangePassword,
-        Style::default().fg(theme::ACCENT),
+        Style::default(),
     ));
 
     button_rows.push((lines.len() as u16, "Default DNS for new DHCP servers", 9));
     lines.push(row(
         "Default DNS for new DHCP servers".into(),
         SettingsField::DnsDefaults,
-        Style::default().fg(theme::ACCENT),
+        Style::default(),
     ));
 
     button_rows.push((lines.len() as u16, SECURITY_ACCESS_LABEL, 7));
     lines.push(row(
         SECURITY_ACCESS_LABEL.to_string(),
         SettingsField::Access,
-        Style::default().fg(theme::ACCENT),
+        Style::default(),
     ));
 
     lines.push(Line::from(""));
@@ -315,8 +289,32 @@ pub(crate) fn render_settings(frame: &mut ratatui::Frame<'_>, area: Rect, app: &
         _ => None,
     };
     bar.render(frame, controls, &mut app.ui, selected, &[1]);
+    // Wrap notes without losing the row of each control.
+    let mut wrapped = Vec::with_capacity(lines.len());
+    let mut first_row = Vec::with_capacity(lines.len());
+    for line in lines {
+        first_row.push(wrapped.len() as u16);
+        wrapped.extend(super::layout::wrap_notes(line, inner.width));
+    }
+    let lines = wrapped;
+    let total = lines.len();
+    // Keep one row for the scroll hint when the form is taller than the panel.
+    let overflow = total > usize::from(inner.height) && inner.height > 1;
+    let [inner, hint] =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(u16::from(overflow))])
+            .areas(inner);
     let offset = super::layout::focused_lines_offset(&lines, inner.height) as u16;
-    for (row_index, label, slot) in button_rows {
+    if overflow {
+        frame.render_widget(
+            Paragraph::new(super::layout::scroll_hint(
+                offset.into(),
+                total.saturating_sub(inner.height.into()),
+            )),
+            hint,
+        );
+    }
+    for (line_index, label, slot) in button_rows {
+        let row_index = first_row[usize::from(line_index)];
         if row_index < offset || row_index - offset >= inner.height {
             continue;
         }
@@ -330,6 +328,7 @@ pub(crate) fn render_settings(frame: &mut ratatui::Frame<'_>, area: Rect, app: &
             slot,
         ));
     }
+    let lines = super::layout::highlight_focus(lines, inner.width);
     frame.render_widget(Paragraph::new(lines).scroll((offset, 0)), inner);
 }
 
@@ -536,7 +535,10 @@ pub(crate) async fn load_settings_data(app: &mut TuiApp, client: &ApiClient) {
         Ok(Response::Error { message }) => app.push_message(LogLevel::Error, message),
         Ok(response) => app.push_message(
             LogLevel::Error,
-            format!("Unexpected daemon response: {response:?}"),
+            format!(
+                "Unexpected daemon response: {}",
+                crate::tui::api::describe(&response)
+            ),
         ),
         Err(error) => app.push_message(LogLevel::Error, error.to_string()),
     }
@@ -623,7 +625,10 @@ pub(crate) async fn submit_security_settings(app: &mut TuiApp, client: &ApiClien
         Ok(Response::Error { message }) => app.push_message(LogLevel::Error, message),
         Ok(response) => app.push_message(
             LogLevel::Error,
-            format!("Unexpected daemon response: {response:?}"),
+            format!(
+                "Unexpected daemon response: {}",
+                crate::tui::api::describe(&response)
+            ),
         ),
         Err(error) => app.push_message(LogLevel::Error, error.to_string()),
     }
@@ -675,7 +680,10 @@ async fn reset_security_settings(app: &mut TuiApp, client: &ApiClient) {
         Ok(Response::Error { message }) => app.push_message(LogLevel::Error, message),
         Ok(response) => app.push_message(
             LogLevel::Error,
-            format!("Unexpected daemon response: {response:?}"),
+            format!(
+                "Unexpected daemon response: {}",
+                crate::tui::api::describe(&response)
+            ),
         ),
         Err(error) => app.push_message(LogLevel::Error, error.to_string()),
     }
@@ -769,7 +777,7 @@ fn previous_password_field(current: PasswordField) -> PasswordField {
     super::input::move_wrapped(&PASSWORD_FIELDS, current, false)
 }
 
-const PASSWORD_SUBMIT_LABEL: &str = "Submit";
+const PASSWORD_SUBMIT_LABEL: &str = "Change password";
 
 pub(crate) fn render_settings_password(
     frame: &mut ratatui::Frame<'_>,
@@ -784,9 +792,7 @@ pub(crate) fn render_settings_password(
         let active = editor.field == field;
         let marker = if active { "▶ " } else { "  " };
         let style = if active {
-            Style::default()
-                .fg(theme::ACCENT)
-                .add_modifier(Modifier::BOLD)
+            super::layout::selected_row()
         } else {
             Style::default()
         };
@@ -801,7 +807,7 @@ pub(crate) fn render_settings_password(
         Line::from(spans)
     };
 
-    let mut lines = vec![
+    let lines = vec![
         field_line("Current password", &editor.current, PasswordField::Current),
         field_line("New password", &editor.new_password, PasswordField::New),
         field_line(
@@ -811,37 +817,26 @@ pub(crate) fn render_settings_password(
         ),
         Line::from(""),
         note(
-            "Tab: next | Enter: next / submit on confirmation | Esc: cancel",
-            Style::default().fg(theme::MUTED),
-        ),
-        note(
             "Changing the device password revokes every other active session; this TUI \
              session is re-authenticated automatically with the new password.",
-            Style::default().fg(theme::WARN),
+            Style::default().fg(theme::MUTED),
         ),
-        Line::from(""),
     ];
 
-    let block = panel("Change device password");
+    let block = panel("Settings · Device password");
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    app.ui.buttons.push((
-        Rect {
-            x: inner.x,
-            y: inner.y + lines.len() as u16,
-            width: PASSWORD_SUBMIT_LABEL.len() as u16,
-            height: 1,
-        },
-        0,
-    ));
-    lines.push(Line::styled(
-        PASSWORD_SUBMIT_LABEL,
-        Style::default()
-            .fg(theme::SELECTED_FG)
-            .bg(theme::SELECTED_BG)
-            .add_modifier(Modifier::BOLD),
-    ));
+    let bar = super::layout::ActionBar::new(inner.width, [PASSWORD_SUBMIT_LABEL]);
+    let [inner, controls] = bar.split(inner);
+    let lines = lines
+        .into_iter()
+        .flat_map(|line| super::layout::wrap_notes(line, inner.width))
+        .collect();
+    let lines = super::layout::highlight_focus(lines, inner.width);
     frame.render_widget(Paragraph::new(lines), inner);
+    // Enter in the last field submits.
+    let submit = editor.field == PasswordField::Confirm;
+    bar.render(frame, controls, &mut app.ui, submit.then_some(0), &[]);
 }
 
 pub(crate) fn focus_password_submit(app: &mut TuiApp) {
@@ -936,9 +931,15 @@ async fn submit_password_change(app: &mut TuiApp, client: &ApiClient) {
         Err(error) => {
             new_password.zeroize();
             if let Some(editor) = app.settings_ui.settings_password.as_mut() {
+                // Every field is empty again, so start from the first one.
                 editor.zeroize_all();
+                editor.field = PasswordField::Current;
+                editor.cursor = 0;
             }
-            app.push_message(LogLevel::Error, error.to_string());
+            let reason = error
+                .downcast_ref::<traffic_masq_api_client::Refusal>()
+                .map_or_else(|| error.to_string(), |refusal| refusal.message.clone());
+            app.push_message(LogLevel::Error, format!("Password not changed: {reason}"));
         }
     }
 }

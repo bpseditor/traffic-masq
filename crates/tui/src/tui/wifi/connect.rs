@@ -51,7 +51,10 @@ pub(crate) async fn open_wifi_connect_prompt(
             result => {
                 app.push_message(
                     LogLevel::Warn,
-                    format!("Could not read interface inventory: {result:?}"),
+                    format!(
+                        "Could not read interface inventory: {}",
+                        crate::tui::api::describe_result(&result)
+                    ),
                 );
                 return;
             }
@@ -262,7 +265,10 @@ pub(super) async fn submit_wifi_connect(app: &mut TuiApp, client: &ApiClient) {
         Err(error) => app.push_message(LogLevel::Error, error.to_string()),
         Ok(response) => app.push_message(
             LogLevel::Error,
-            format!("Unexpected Wi-Fi connection response: {response:?}"),
+            format!(
+                "Unexpected Wi-Fi connection response: {}",
+                crate::tui::api::describe(&response)
+            ),
         ),
     }
 }
@@ -318,7 +324,7 @@ pub(crate) fn render_wifi_connect_prompt(
     };
 
     let block = panel(&format!(
-        "{} '{}' on {}",
+        "Wi-Fi · {} {} on {}",
         if prompt.expected_revision.is_some() {
             "Save profile"
         } else {
@@ -327,7 +333,11 @@ pub(crate) fn render_wifi_connect_prompt(
         prompt.ssid,
         prompt.interface
     ));
-    let mut lines = vec![Line::from(interface_status)];
+    let mut lines = vec![crate::tui::interface_status::described_line(
+        app,
+        "Device",
+        &prompt.interface,
+    )];
 
     lines.push(Line::from(format!(
         "Selected IPv4 policy: {}",
@@ -340,9 +350,6 @@ pub(crate) fn render_wifi_connect_prompt(
             WifiIpChoice::NewStatic => format!("static {}", prompt.static_cidr),
         }
     )));
-    lines.push(Line::from(
-        "Choose a policy below; Enter selects, Tab moves focus.",
-    ));
     if prompt.expected_revision.is_some() {
         lines.push(Line::from(
             "Interface missing; settings apply when the device is ready.",
@@ -420,60 +427,32 @@ pub(crate) fn render_wifi_connect_prompt(
 
     lines.push(Line::from(""));
 
-    let buttons_line = lines.len();
-    // Buttons
-    let submit_active = prompt.field == WifiConnectField::Submit;
-    let cancel_active = prompt.field == WifiConnectField::Cancel;
-    let submit_label = if prompt.expected_revision.is_some() && submit_active {
-        "▶ [ Review saved settings (Enter) ] "
-    } else if prompt.expected_revision.is_some() {
-        "  [ Review saved settings ] "
-    } else if submit_active {
-        "▶ [ Review changes (Enter) ] "
-    } else {
-        "  [ Review changes ] "
-    };
-    let cancel_label = if cancel_active {
-        "▶ [ Cancel (Esc) ]"
-    } else {
-        "  [ Cancel ]"
-    };
-    lines.push(Line::from(vec![
-        Span::styled(submit_label, selected_style(submit_active)),
-        Span::raw("    "),
-        Span::styled(cancel_label, selected_style(cancel_active)),
-    ]));
-
-    lines.push(Line::from(""));
-    lines.push(Line::styled(
-        "Tab/Shift+Tab: focus • Enter: select • Ctrl+O: review • Esc: cancel",
-        Style::default().fg(theme::MUTED),
-    ));
-
     let inner = block.inner(area);
-    let offset = layout::focused_lines_offset(&lines, inner.height);
-    if buttons_line >= offset && buttons_line < offset + inner.height as usize {
-        let y = inner.y + (buttons_line - offset) as u16;
-        let submit_width = unicode_width::UnicodeWidthStr::width(submit_label) as u16;
-        let cancel_x = submit_width + 4;
-        app.ui
-            .buttons
-            .push((Rect::new(inner.x, y, submit_width.min(inner.width), 1), 0));
-        if cancel_x < inner.width {
-            app.ui.buttons.push((
-                Rect::new(
-                    inner.x + cancel_x,
-                    y,
-                    (unicode_width::UnicodeWidthStr::width(cancel_label) as u16)
-                        .min(inner.width - cancel_x),
-                    1,
-                ),
-                1,
-            ));
-        }
-    }
-    frame.render_widget(
-        Paragraph::new(lines.into_iter().skip(offset).collect::<Vec<_>>()).block(block),
-        area,
+    frame.render_widget(block, area);
+    let bar = layout::ActionBar::new(
+        inner.width,
+        [
+            if prompt.expected_revision.is_some() {
+                "Review saved settings"
+            } else {
+                "Review changes"
+            },
+            "Cancel",
+        ],
     );
+    let [inner, controls] = bar.split(inner);
+    let selected = match prompt.field {
+        WifiConnectField::Submit => Some(0),
+        WifiConnectField::Cancel => Some(1),
+        _ => None,
+    };
+    let offset = layout::focused_lines_offset(&lines, inner.height);
+    frame.render_widget(
+        Paragraph::new(layout::highlight_focus(
+            lines.into_iter().skip(offset).collect(),
+            inner.width,
+        )),
+        inner,
+    );
+    bar.render(frame, controls, &mut app.ui, selected, &[]);
 }

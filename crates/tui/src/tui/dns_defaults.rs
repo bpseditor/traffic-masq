@@ -33,7 +33,10 @@ pub(crate) async fn fetch(client: &ApiClient) -> anyhow::Result<DhcpDnsDefaults>
     match client.request(&Request::GetDhcpDnsDefaults).await? {
         Response::DhcpDnsDefaults { settings } => Ok(settings),
         Response::Error { message } => anyhow::bail!(message),
-        response => anyhow::bail!("Unexpected DNS defaults response: {response:?}"),
+        response => anyhow::bail!(
+            "Unexpected DNS defaults response: {}",
+            crate::tui::api::describe(&response)
+        ),
     }
 }
 
@@ -84,44 +87,48 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
     let Some(editor) = &app.settings_ui.dns_defaults else {
         return;
     };
-    let style = Style::default().fg(theme::ACCENT);
+    let block = layout::panel("Settings · Default DNS");
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let bar = layout::ActionBar::mapped(inner.width, [(1, "Save"), (2, "Reload")]);
+    let [inner, controls] = bar.split(inner);
     let mut lines = vec![layout::text_field_row(
         "DNS servers",
         &editor.servers,
         editor.field == Field::Servers,
         editor.cursor,
         true,
-        style,
+        Style::default(),
     )];
     if let Some(error) = &editor.error {
-        lines.push(Line::styled(error.clone(), Style::default().fg(theme::BAD)));
+        lines.push(Line::styled(
+            format!("  Error: {error}"),
+            Style::default().fg(theme::BAD),
+        ));
     }
-    lines.extend([
-        Line::from("  IPv4 addresses separated by commas. Empty = do not advertise DNS."),
-        Line::from("  Used for new DHCP servers, including Wi-Fi AP setup."),
-        Line::from("  Existing servers keep their DNS settings. No restart required."),
-        Line::from(""),
-        layout::field_row("Save", editor.field == Field::Save, style),
-        layout::field_row("Reload", editor.field == Field::Reload, style),
-    ]);
-    let block = layout::panel("Default DNS for new DHCP servers");
-    let inner = block.inner(area);
-    let offset = layout::focused_lines_offset(&lines, inner.height) as u16;
-    let save_row = if editor.error.is_some() { 6 } else { 5 };
-    for (row, slot, width) in [
-        (0u16, 0, inner.width),
-        (save_row, 1, 6),
-        (save_row + 1, 2, 8),
-    ] {
-        if row >= offset && row - offset < inner.height {
-            app.ui.buttons.push((
-                Rect::new(inner.x, inner.y + row - offset, width.min(inner.width), 1),
-                slot,
-            ));
-        }
-    }
-    frame.render_widget(block, area);
-    frame.render_widget(Paragraph::new(lines).scroll((offset, 0)), inner);
+    lines.extend(
+        [
+            "",
+            "IPv4 addresses separated by commas. Empty = do not advertise DNS.",
+            "Used for new DHCP servers, including Wi-Fi AP setup.",
+            "Existing servers keep their DNS settings. No restart required.",
+        ]
+        .map(|text| Line::styled(text, Style::default().fg(theme::MUTED))),
+    );
+    app.ui.buttons.push((
+        Rect::new(inner.x, inner.y, inner.width, inner.height.min(1)),
+        0,
+    ));
+    let selected = match editor.field {
+        Field::Servers => None,
+        Field::Save => Some(1),
+        Field::Reload => Some(2),
+    };
+    bar.render(frame, controls, &mut app.ui, selected, &[]);
+    frame.render_widget(
+        Paragraph::new(layout::highlight_focus(lines, inner.width)),
+        inner,
+    );
 }
 
 pub(crate) fn focus_action(app: &mut TuiApp, slot: usize) {
@@ -161,7 +168,12 @@ pub(crate) async fn handle_key(app: &mut TuiApp, key: KeyCode, client: &ApiClien
                     app.push_message(LogLevel::Info, "DNS defaults saved for new DHCP servers");
                 }
                 Ok(Response::Error { message }) => editor.error = Some(message),
-                Ok(response) => editor.error = Some(format!("Unexpected response: {response:?}")),
+                Ok(response) => {
+                    editor.error = Some(format!(
+                        "Unexpected response: {}",
+                        crate::tui::api::describe(&response)
+                    ))
+                }
                 Err(error) => editor.error = Some(error.to_string()),
             }
         }

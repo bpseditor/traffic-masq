@@ -19,9 +19,21 @@ pub(crate) fn render_wifi_profile_editor(
     let Some(editor) = &app.wifi_ui.wifi_profile_editor else {
         return;
     };
-    let area = crate::tui::interface_status::render_context(frame, area, app, &editor.interface);
+    let block = panel("Wi-Fi · Client profile");
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let inner = crate::tui::interface_status::render_context(frame, inner, app, &editor.interface);
+    let bar = layout::ActionBar::new(
+        inner.width,
+        [if editor.original_id.is_some() {
+            "Update profile"
+        } else {
+            "Create profile"
+        }],
+    );
+    let [inner, controls] = bar.split(inner);
     let values = [
-        (ProfileField::Id, "Id", editor.id.clone()),
+        (ProfileField::Id, "ID", editor.id.clone()),
         (ProfileField::Ssid, "SSID", editor.ssid.clone()),
         (
             ProfileField::Security,
@@ -33,26 +45,12 @@ pub(crate) fn render_wifi_profile_editor(
         (
             ProfileField::Autoconnect,
             "Autoconnect",
-            if editor.autoconnect {
-                "[x] On"
-            } else {
-                "[ ] Off"
-            }
-            .into(),
+            if editor.autoconnect { "on" } else { "off" }.into(),
         ),
         (
             ProfileField::Passphrase,
             "Passphrase",
             masked(&editor.passphrase, editor.has_passphrase),
-        ),
-        (
-            ProfileField::Save,
-            "",
-            if editor.original_id.is_some() {
-                "Update profile".into()
-            } else {
-                "Create profile".into()
-            },
         ),
     ];
     let lines = values
@@ -90,19 +88,20 @@ pub(crate) fn render_wifi_profile_editor(
             Line::from(spans)
         })
         .collect::<Vec<_>>();
+    let offset = layout::focused_lines_offset(&lines, inner.height);
     frame.render_widget(
-        Paragraph::new(
-            lines
-                .clone()
-                .into_iter()
-                .skip(layout::focused_lines_offset(
-                    &lines,
-                    area.height.saturating_sub(2),
-                ))
-                .collect::<Vec<_>>(),
-        )
-        .block(panel("Wi-Fi profile editor")),
-        area,
+        Paragraph::new(layout::highlight_focus(
+            lines.into_iter().skip(offset).collect(),
+            inner.width,
+        )),
+        inner,
+    );
+    bar.render(
+        frame,
+        controls,
+        &mut app.ui,
+        (editor.field == ProfileField::Save).then_some(0),
+        &[],
     );
 }
 
@@ -211,7 +210,7 @@ async fn save_profile(app: &mut TuiApp, client: &ApiClient) {
             }
         }
         Ok(Response::WifiClientProfileError { detail }) => {
-            app.push_message(LogLevel::Error, format!("{detail:?}"))
+            app.push_message(LogLevel::Error, detail.to_string())
         }
         Ok(response) => report_unexpected(app, response),
         Err(error) => app.push_message(LogLevel::Error, error.to_string()),

@@ -54,28 +54,48 @@ impl DhcpEditor {
     fn open(self, app: &mut TuiApp) {
         app.dhcp_ui.server_original = self.values().map(str::to_owned);
         app.dhcp_ui.server_exit_requested = false;
+        app.dhcp_ui.server_replace_on_type = true;
+        app.dhcp_ui.server_error = None;
         app.dhcp_ui.dhcp_editor = Some(self);
         app.screen = Screen::DhcpEditor;
     }
 
-    fn edit_request(&self) -> anyhow::Result<DhcpEditRequest> {
+    /// Errors name the field, so the editor can focus it.
+    fn edit_request(&self) -> std::result::Result<DhcpEditRequest, (DhcpField, String)> {
+        let address = |field, label: &str, value: &str| {
+            let value = value.trim();
+            value.parse::<Ipv4Addr>().map_err(|_| {
+                let problem = if value.is_empty() {
+                    "enter an IPv4 address".into()
+                } else {
+                    format!("\"{value}\" is not an IPv4 address")
+                };
+                (field, format!("{label}: {problem}"))
+            })
+        };
+        let pool_start = address(DhcpField::PoolStart, "Pool start", &self.pool_start)?;
+        let pool_end = address(DhcpField::PoolEnd, "Pool end", &self.pool_end)?;
+        let router = address(DhcpField::Router, "Router", &self.router)?;
         let dns_servers = self
             .dns_servers
             .split(',')
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::parse)
+            .filter(|value| !value.trim().is_empty())
+            .map(|value| address(DhcpField::DnsServers, "DNS servers", value))
             .collect::<std::result::Result<Vec<_>, _>>()?;
-        let lease_seconds = if self.lease_seconds.trim().is_empty() {
-            None
-        } else {
-            Some(self.lease_seconds.trim().parse()?)
+        let lease_seconds = match self.lease_seconds.trim() {
+            "" => None,
+            value => Some(value.parse().map_err(|_| {
+                (
+                    DhcpField::LeaseSeconds,
+                    "Lease (seconds): enter a whole number".to_owned(),
+                )
+            })?),
         };
 
         Ok(DhcpEditRequest {
-            pool_start: self.pool_start.trim().parse()?,
-            pool_end: self.pool_end.trim().parse()?,
-            router: self.router.trim().parse()?,
+            pool_start,
+            pool_end,
+            router,
             dns_servers,
             lease_seconds,
         })
@@ -265,7 +285,7 @@ pub(crate) fn render_dhcp_interface_list(
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-const DHCP_SAVE_LABEL: &str = "Apply DHCP temporarily";
+const DHCP_SAVE_LABEL: &str = "Apply temporarily";
 const DHCP_LEASES_LABEL: &str = "View leases";
 const DHCP_DISABLE_LABEL: &str = "Disable DHCP";
 
@@ -292,9 +312,7 @@ pub(crate) fn render_dhcp_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app
     let field = |label: &str, value: &str, active: bool| {
         let marker = if active { "▶" } else { " " };
         let style = if active {
-            Style::default()
-                .fg(theme::ACCENT)
-                .add_modifier(Modifier::BOLD)
+            super::layout::selected_row()
         } else {
             Style::default()
         };
@@ -308,7 +326,7 @@ pub(crate) fn render_dhcp_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app
         Line::from(spans)
     };
     let offline = editor.offline_intent.is_some();
-    let block = panel(&format!("DHCP server  /  {}", editor.interface));
+    let block = panel(&format!("DHCP server · {}", editor.interface));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let [body, hint, bar] = Layout::vertical([
@@ -355,8 +373,15 @@ pub(crate) fn render_dhcp_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app
         lines.insert(4, Line::from(""));
         lines.insert(1, Line::from(""));
     }
+    let lines = super::layout::highlight_focus(lines, body.width);
     frame.render_widget(Paragraph::new(lines), body);
     let help = match editor.field {
+        DhcpField::PoolStart | DhcpField::PoolEnd | DhcpField::Router
+            if app.dhcp_ui.server_replace_on_type
+                && editor.active_value().is_some_and(|value| !value.is_empty()) =>
+        {
+            "Type to replace this address. Use Left/Right or Backspace to edit it."
+        }
         DhcpField::DnsServers => "Separate DNS addresses with commas.",
         DhcpField::LeaseSeconds => "Duration in seconds. Leave blank for the default.",
         DhcpField::Disable if offline => "Remove the saved DHCP configuration for this device.",
@@ -364,10 +389,11 @@ pub(crate) fn render_dhcp_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app
         _ if offline => "Saved settings take effect automatically when the device returns.",
         _ => "Changes are temporary until you confirm them.",
     };
-    frame.render_widget(
-        Paragraph::new(help).style(Style::default().fg(theme::MUTED)),
-        hint,
-    );
+    let (help, color) = match &app.dhcp_ui.server_error {
+        Some((field, error)) if *field == editor.field => (error.as_str(), theme::BAD),
+        _ => (help, theme::MUTED),
+    };
+    frame.render_widget(Paragraph::new(help).style(Style::default().fg(color)), hint);
     let labels = [
         if offline {
             "Save for device return"
@@ -398,7 +424,7 @@ pub(crate) fn render_dhcp_leases(frame: &mut ratatui::Frame<'_>, area: Rect, app
         .dhcp_ui
         .dhcp_leases
         .as_ref()
-        .map(|view| super::interface_status::describe(app, &view.interface))
+        .map(|view| super::interface_status::described_line(app, "Interface", &view.interface))
         .unwrap_or_default();
     let Some(view) = &mut app.dhcp_ui.dhcp_leases else {
         return;
@@ -421,18 +447,17 @@ pub(crate) fn render_dhcp_leases(frame: &mut ratatui::Frame<'_>, area: Rect, app
     ));
     let status = match &view.error {
         Some(error) => Line::styled(format!("STALE: {error}"), Style::default().fg(theme::WARN)),
-        None => Line::from(interface_status),
+        None => interface_status,
     };
     frame.render_widget(
         Paragraph::new(vec![
             Line::from(format!(
-                "{} | Showing {count}/{} | Active {active} | Expired {}",
-                view.interface,
+                "{count} of {} shown · {active} active · {} expired",
                 view.leases.len(),
                 view.leases.len() - active
             )),
             Line::from(format!(
-                "Filter: {} | Sort: {} | / search · f filter · s sort · r refresh",
+                "Filter: {} · Sort: {}",
                 view.filter.label(),
                 if view.sort_expiration {
                     "expiration"
@@ -443,11 +468,22 @@ pub(crate) fn render_dhcp_leases(frame: &mut ratatui::Frame<'_>, area: Rect, app
             Line::from(search),
             status,
         ])
-        .block(panel("DHCP leases")),
+        .block(panel("DHCP server · Leases")),
         chunks[0],
     );
-    let block = panel("IPv4             MAC                Expiration");
+    let block = panel("Leases");
     let inner = block.inner(chunks[1]);
+    let [heading, body] =
+        Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
+    frame.render_widget(
+        Paragraph::new("IPv4             MAC                Expires").style(
+            Style::default()
+                .fg(theme::MUTED)
+                .add_modifier(Modifier::BOLD),
+        ),
+        heading,
+    );
+    let inner = body;
     let lines = if filtered.is_empty() {
         vec![Line::styled(
             if view.leases.is_empty() {
@@ -467,7 +503,7 @@ pub(crate) fn render_dhcp_leases(frame: &mut ratatui::Frame<'_>, area: Rect, app
                 } else if lease.expires_at_unix.saturating_sub(now) <= 60 {
                     theme::WARN
                 } else {
-                    theme::ACCENT
+                    theme::TEXT
                 };
                 Line::styled(
                     format!(
@@ -597,6 +633,10 @@ pub(crate) async fn open_dhcp_editor(app: &mut TuiApp, client: &ApiClient) {
     let Some(interface) = super::interfaces::selected_interface_name(app) else {
         return;
     };
+    if interface == "lo" {
+        app.push_hint("The loopback interface cannot serve DHCP. Select a LAN port.");
+        return;
+    }
     let status = app
         .dashboard
         .interfaces
@@ -650,7 +690,7 @@ pub(crate) async fn open_dhcp_editor(app: &mut TuiApp, client: &ApiClient) {
             };
             // Read the effective configuration at editor-open time: the dashboard
             // can still contain addresses from before the user's last edit.
-            let configured_cidr = match client
+            let config = match client
                 .request(&Request::GetInterfaceConfig {
                     interface: interface.clone(),
                 })
@@ -660,7 +700,7 @@ pub(crate) async fn open_dhcp_editor(app: &mut TuiApp, client: &ApiClient) {
                     interface: name,
                     config,
                     ..
-                }) if name == interface => config.and_then(|config| config.ipv4),
+                }) if name == interface => config,
                 Ok(Response::Error { message }) => {
                     app.push_message(LogLevel::Error, message);
                     return;
@@ -668,7 +708,10 @@ pub(crate) async fn open_dhcp_editor(app: &mut TuiApp, client: &ApiClient) {
                 Ok(response) => {
                     app.push_message(
                         LogLevel::Error,
-                        format!("Unexpected response: {response:?}"),
+                        format!(
+                            "Unexpected response: {}",
+                            crate::tui::api::describe(&response)
+                        ),
                     );
                     return;
                 }
@@ -677,7 +720,17 @@ pub(crate) async fn open_dhcp_editor(app: &mut TuiApp, client: &ApiClient) {
                     return;
                 }
             };
-            let cidr = configured_cidr
+            // A server that cannot be applied must not be filled in first.
+            let Some(config) = config.filter(|config| {
+                config.managed && config.role == traffic_masq_protocol::InterfaceRole::Output
+            }) else {
+                app.push_hint(format!(
+                    "{interface} is not a managed Output yet. Press i to make it a LAN port."
+                ));
+                return;
+            };
+            let cidr = config
+                .ipv4
                 .filter(|cidr| is_candidate_ipv4(cidr.addr(), cidr.prefix_len()))
                 .or_else(|| status.as_ref().and_then(candidate_cidr_from_status));
             let router = cidr.map(|cidr| cidr.addr().to_string()).unwrap_or_default();
@@ -702,7 +755,10 @@ pub(crate) async fn open_dhcp_editor(app: &mut TuiApp, client: &ApiClient) {
         Ok(Response::Error { message }) => app.push_message(LogLevel::Error, message),
         Ok(response) => app.push_message(
             LogLevel::Error,
-            format!("Unexpected response: {response:?}"),
+            format!(
+                "Unexpected response: {}",
+                crate::tui::api::describe(&response)
+            ),
         ),
         Err(error) => app.push_message(LogLevel::Error, error.to_string()),
     }
@@ -755,7 +811,10 @@ pub(crate) async fn open_dhcp_leases(
         Ok(Response::Error { message }) => app.push_message(LogLevel::Error, message),
         Ok(response) => app.push_message(
             LogLevel::Error,
-            format!("Unexpected response: {response:?}"),
+            format!(
+                "Unexpected response: {}",
+                crate::tui::api::describe(&response)
+            ),
         ),
         Err(error) => app.push_message(LogLevel::Error, error.to_string()),
     }
@@ -876,10 +935,12 @@ pub(crate) async fn handle_dhcp_editor_key(app: &mut TuiApp, key: KeyCode, clien
         KeyCode::Up => {
             editor.field = previous_dhcp_field(editor.field);
             editor.reset_cursor();
+            app.dhcp_ui.server_replace_on_type = true;
         }
         KeyCode::Down => {
             editor.field = next_dhcp_field(editor.field);
             editor.reset_cursor();
+            app.dhcp_ui.server_replace_on_type = true;
         }
         KeyCode::Enter => match editor.field {
             DhcpField::PoolStart
@@ -889,6 +950,7 @@ pub(crate) async fn handle_dhcp_editor_key(app: &mut TuiApp, key: KeyCode, clien
             | DhcpField::LeaseSeconds => {
                 editor.field = next_dhcp_field(editor.field);
                 editor.reset_cursor();
+                app.dhcp_ui.server_replace_on_type = true;
             }
             DhcpField::Save => submit_dhcp_config(app, client).await,
             DhcpField::Leases => {
@@ -898,7 +960,16 @@ pub(crate) async fn handle_dhcp_editor_key(app: &mut TuiApp, key: KeyCode, clien
             DhcpField::Disable => disable_dhcp_for_current_editor(app, client).await,
         },
         other => {
+            let replace = std::mem::take(&mut app.dhcp_ui.server_replace_on_type)
+                // A DNS list is extended more often than replaced.
+                && editor.field != DhcpField::DnsServers
+                && matches!(other, KeyCode::Char(c) if c.is_ascii_digit());
+            app.dhcp_ui.server_error = None;
             if let Some(mut text_editor) = editor.active_editor() {
+                if replace {
+                    text_editor.value.clear();
+                    text_editor.move_home();
+                }
                 text_editor
                     .handle_key_filtered(other, |c| c.is_ascii_digit() || matches!(c, '.' | ','));
             }
@@ -930,7 +1001,10 @@ async fn disable_dhcp_for_current_editor(app: &mut TuiApp, client: &ApiClient) {
         Ok(Response::Error { message }) => app.push_message(LogLevel::Error, message),
         Ok(response) => app.push_message(
             LogLevel::Error,
-            format!("Unexpected response: {response:?}"),
+            format!(
+                "Unexpected response: {}",
+                crate::tui::api::describe(&response)
+            ),
         ),
         Err(error) => app.push_message(LogLevel::Error, error.to_string()),
     }
@@ -943,8 +1017,14 @@ pub(crate) async fn submit_dhcp_config(app: &mut TuiApp, client: &ApiClient) {
     let interface = editor.interface.clone();
     let settings = match editor.edit_request() {
         Ok(settings) => settings,
-        Err(error) => {
-            app.push_message(LogLevel::Warn, format!("Invalid DHCP settings: {error}"));
+        Err((field, error)) => {
+            app.push_input_error(format!("Invalid DHCP settings. {error}"));
+            app.dhcp_ui.server_error = Some((field, error));
+            app.dhcp_ui.server_replace_on_type = true;
+            if let Some(editor) = app.dhcp_ui.dhcp_editor.as_mut() {
+                editor.field = field;
+                editor.reset_cursor();
+            }
             return;
         }
     };
@@ -982,7 +1062,10 @@ pub(crate) async fn submit_dhcp_config(app: &mut TuiApp, client: &ApiClient) {
         Ok(Response::Error { message }) => app.push_message(LogLevel::Error, message),
         Ok(response) => app.push_message(
             LogLevel::Error,
-            format!("Unexpected response: {response:?}"),
+            format!(
+                "Unexpected response: {}",
+                crate::tui::api::describe(&response)
+            ),
         ),
         Err(error) => app.push_message(LogLevel::Error, error.to_string()),
     }
@@ -1012,7 +1095,10 @@ async fn save_offline_dhcp(
             app.screen = Screen::DhcpInterfaceList;
         }
         Ok(Response::Error { message }) => app.push_message(LogLevel::Error, message),
-        result => app.push_message(LogLevel::Error, format!("Save failed: {result:?}")),
+        result => app.push_message(
+            LogLevel::Error,
+            format!("Save failed: {}", crate::tui::api::describe_result(&result)),
+        ),
     }
 }
 
@@ -1044,11 +1130,13 @@ fn format_mac_address(mac: [u8; 6]) -> String {
 
 fn format_lease_expiration(expires_at_unix: u64, now_unix: u64) -> String {
     if expires_at_unix <= now_unix {
-        format!("expired (unix {expires_at_unix})")
+        "expired".into()
     } else {
         format!(
-            "{}s remaining (unix {expires_at_unix})",
-            expires_at_unix - now_unix
+            "in {}",
+            super::dashboard::format_duration(std::time::Duration::from_secs(
+                expires_at_unix - now_unix
+            ))
         )
     }
 }

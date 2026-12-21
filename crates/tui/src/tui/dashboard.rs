@@ -13,6 +13,7 @@ use crate::tui::api::client::ApiClient;
 use crate::tui::api::model::VpnPolicyStatusView;
 use traffic_masq_protocol::InterfaceRole;
 use traffic_masq_protocol::InterfaceStatusView as InterfaceStatus;
+use traffic_masq_protocol::LinkState;
 use traffic_masq_protocol::PendingNetworkChange;
 use traffic_masq_protocol::RouteStatusView as RouteStatus;
 
@@ -76,7 +77,7 @@ pub(crate) async fn handle_dashboard_key(
                 DashboardPane::Statistics => DashboardPane::Traffic,
             };
         }
-        KeyCode::Esc => app.should_quit = true,
+        KeyCode::Esc => super::confirmation::ask_to_quit(app),
         KeyCode::Up => match app.dashboard_ui.dashboard_pane {
             DashboardPane::Traffic => {
                 app.interface_ui.selected_interface =
@@ -336,6 +337,8 @@ pub(crate) struct DashboardData {
     pub(crate) last_success: Option<Instant>,
     /// Whether this refresh read pending state successfully; cached rows may still exist.
     pub(crate) pending_known: bool,
+    /// The last read failed, unlike the state before any read.
+    pub(crate) pending_unavailable: bool,
     pub(crate) statistics_scroll: u16,
     pub(crate) statistics_max_scroll: u16,
     pub(crate) vpn_enabled: Option<bool>,
@@ -404,6 +407,7 @@ pub(crate) fn accept_update(app: &mut TuiApp, mut updated: DashboardData) {
     if updated.vpn_status.is_none() && updated.vpn_enabled == Some(true) {
         updated.vpn_status = app.dashboard.vpn_status.clone();
     }
+    updated.pending_unavailable = !updated.pending_known;
     if !updated.pending_known {
         updated.pending_network_changes = app.dashboard.pending_network_changes.clone();
     }
@@ -493,7 +497,7 @@ pub(crate) fn render_dashboard(
     app.dashboard.pane_tabs.clear();
     let mut x = sections[1].x;
     for (label, pane) in [
-        ("[1 Interfaces stat]", DashboardPane::Traffic),
+        ("[1 Interfaces]", DashboardPane::Traffic),
         ("[2 Statistics]", DashboardPane::Statistics),
     ] {
         let rect = Rect::new(x, sections[1].y, label.len() as u16, 1);
@@ -569,7 +573,7 @@ fn render_numeric_statistics(frame: &mut ratatui::Frame<'_>, area: Rect, app: &m
         .get(name)
         .map(|managed| if *managed { "yes" } else { "no" })
         .unwrap_or("n/a");
-    let link = if status.interface.is_up { "up" } else { "down" };
+    let link = status.interface.link_state().label();
     let default_route = if status.has_default_route {
         "yes"
     } else {
@@ -685,7 +689,7 @@ fn render_numeric_statistics(frame: &mut ratatui::Frame<'_>, area: Rect, app: &m
     render_statistics_lines(
         frame,
         area,
-        &format!("Statistics: {name}"),
+        &format!("Statistics · {name}"),
         lines,
         &mut app.dashboard,
     );
@@ -708,7 +712,7 @@ fn render_global_statistics(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mu
     let mut kernel_rx = 0u64;
     let mut kernel_tx = 0u64;
     for status in &app.dashboard.interfaces {
-        if status.interface.is_up {
+        if status.interface.link_state() == LinkState::Up {
             up += 1;
         }
         if app
@@ -847,7 +851,7 @@ fn render_global_statistics(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mu
     render_statistics_lines(
         frame,
         area,
-        "Statistics: all interfaces",
+        "Statistics · all interfaces",
         lines,
         &mut app.dashboard,
     );
@@ -860,7 +864,7 @@ fn render_statistics_lines(
     lines: Vec<Line<'static>>,
     data: &mut DashboardData,
 ) {
-    let block = panel(&format!("{title} | ↑/↓ select; PgUp/Dn scroll"));
+    let block = panel(title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let mut wrapped = Vec::new();
@@ -921,7 +925,7 @@ fn format_connection_stats(stats: ConnectionStats) -> String {
     }
 }
 
-fn format_duration(duration: Duration) -> String {
+pub(crate) fn format_duration(duration: Duration) -> String {
     let total = duration.as_secs();
     let days = total / 86_400;
     let hours = (total % 86_400) / 3_600;
@@ -1073,10 +1077,12 @@ pub(crate) fn render_dashboard_summary(
         })
     };
     let down = |name: &str| {
-        data.interfaces
-            .iter()
-            .find(|s| s.interface.name == name)
-            .is_some_and(|s| !s.interface.is_up)
+        let status = data.interfaces.iter().find(|s| s.interface.name == name)?;
+        match status.interface.link_state() {
+            LinkState::Up => None,
+            LinkState::NoCarrier => Some("has no link"),
+            LinkState::Down => Some("is down"),
+        }
     };
     let recovery = app.pending_transactions.recovery_hint().filter(|_| !direct);
     let (note, color) = if let Some(hint) = recovery {
@@ -1096,9 +1102,9 @@ pub(crate) fn render_dashboard_summary(
             "Some data may be stale · Ctrl+G for details".into(),
             theme::WARN,
         )
-    } else if let Some(name) = link.filter(|name| down(name)) {
+    } else if let Some((name, problem)) = link.and_then(|name| Some((name, down(name)?))) {
         (
-            format!("{name} is down · [i] Check interfaces"),
+            format!("{name} {problem} · [i] Check interfaces"),
             theme::WARN,
         )
     } else if !direct && app.router.staged {
@@ -1107,13 +1113,14 @@ pub(crate) fn render_dashboard_summary(
         .iter()
         .flat_map(|rows| rows.iter())
         .flat_map(|r| [&r.from, &r.to])
-        .find(|n| down(n) || missing(n))
+        .find(|n| down(n).is_some() || missing(n))
     {
-        let reason = if missing(name) { "missing" } else { "down" };
-        (
-            format!("{name} is {reason} · [s] Check sharing"),
-            theme::WARN,
-        )
+        let problem = if missing(name) {
+            "is missing"
+        } else {
+            down(name).unwrap_or("is down")
+        };
+        (format!("{name} {problem} · [s] Check sharing"), theme::WARN)
     } else if route.is_none() {
         ("[i] Check uplink addressing and routes".into(), theme::WARN)
     } else if direct {
@@ -1153,7 +1160,7 @@ pub(crate) fn render_dashboard_traffic(
     app: &mut TuiApp,
 ) {
     if app.dashboard.interfaces.is_empty() {
-        let block = panel("Interfaces stat");
+        let block = panel("Interfaces");
         let inner = block.inner(area);
         frame.render_widget(block, area);
         frame.render_widget(
@@ -1185,12 +1192,12 @@ pub(crate) fn render_dashboard_traffic(
 
     let title = if visible < total {
         format!(
-            "Interfaces stat ({}-{} of {total}, ↑/↓ to scroll)",
+            "Interfaces · {}-{} of {total}",
             offset + 1,
             offset + visible
         )
     } else {
-        "Interfaces stat | [ext] external, [?] ownership unknown".to_string()
+        "Interfaces · [ext] external, [?] ownership unknown".to_string()
     };
     let block = panel(&title);
     let inner = block.inner(area);
@@ -1252,57 +1259,74 @@ fn render_traffic_row(
     } else {
         Style::default().add_modifier(Modifier::BOLD)
     };
-    let up_span = if status.interface.is_up {
-        Span::styled("● up", Style::default().fg(theme::GOOD))
-    } else {
-        Span::styled("● down", Style::default().fg(theme::MUTED))
-    };
+    let link = status.interface.link_state().label();
+    let up_span = Span::styled(
+        format!("● {link:<7}"),
+        Style::default().fg(super::interface_status::link_color(link)),
+    );
     let (rx_rate, tx_rate) = history
         .map(|history| (history.current_rx_rate, history.current_tx_rate))
         .unwrap_or((0, 0));
 
+    let ownership = Span::styled(
+        match managed {
+            Some(true) => "traffic-masq:on",
+            Some(false) => "traffic-masq:off",
+            None => "traffic-masq:?",
+        },
+        Style::default().fg(if managed == Some(true) {
+            theme::GOOD
+        } else {
+            theme::MUTED
+        }),
+    );
+    // Rates and addresses must survive an 80-column terminal. Ownership and an
+    // ordinary state come last and are dropped when they do not fit.
+    let ordinary = matches!(
+        state,
+        "config ready" | "not managed" | "disabled" | "unknown"
+    );
     let mut header = Line::from(vec![
         Span::styled(
             format!("{marker} {:<12}", status.interface.name),
             name_style,
         ),
         up_span,
-        Span::raw("   "),
         Span::styled(
-            match managed {
-                Some(true) => "traffic-masq:on",
-                Some(false) => "traffic-masq:off",
-                None => "traffic-masq:?",
-            },
-            Style::default().fg(if managed == Some(true) {
-                theme::GOOD
-            } else {
-                theme::WARN
-            }),
-        ),
-        Span::raw(format!(" · {state}")),
-    ]);
-    let mut details = vec![
-        Span::raw("   "),
-        Span::styled(
-            format!("↓ {:>10}", format_rate(rx_rate)),
+            format!(" ↓ {:>10}", format_rate(rx_rate)),
             Style::default().fg(theme::ACCENT),
         ),
-        Span::raw("   "),
         Span::styled(
-            format!("↑ {:>10}", format_rate(tx_rate)),
+            format!("  ↑ {:>10}", format_rate(tx_rate)),
             Style::default().fg(theme::ACCENT_ALT),
         ),
-        Span::raw("   "),
-    ];
-    details.extend(format_addresses(status));
+        Span::raw("  "),
+    ]);
+    if !ordinary {
+        header.spans.push(Span::styled(
+            format!("{state}  "),
+            Style::default().fg(theme::WARN),
+        ));
+    }
+    header.spans.extend(format_addresses(status));
+    let mut details = vec![Span::raw("   "), ownership];
+    if ordinary {
+        details.push(Span::styled(
+            format!(" · {state}"),
+            Style::default().fg(theme::MUTED),
+        ));
+    }
     if area.height == 2 {
-        frame.render_widget(Paragraph::new(vec![header, Line::from(details)]), area);
+        let lines = super::layout::highlight_focus(vec![header, Line::from(details)], area.width);
+        frame.render_widget(Paragraph::new(lines), area);
         return;
     }
-    header.spans.extend(details);
+    let details = Line::from(details);
+    if header.width() + details.width() <= usize::from(area.width) {
+        header.spans.extend(details.spans);
+    }
     frame.render_widget(
-        Paragraph::new(header),
+        Paragraph::new(super::layout::highlight_focus(vec![header], area.width)),
         Rect::new(area.x, area.y, area.width, area.height.min(1)),
     );
     if area.height < 3 {

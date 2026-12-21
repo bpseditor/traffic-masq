@@ -1501,7 +1501,7 @@ async fn request_simple_surfaces_wifi_error_and_client_error() {
 
     let last_log = app.log_view.logs.back().expect("must have logged an error");
     assert_eq!(last_log.level, LogLevel::Error);
-    assert!(last_log.message.contains("ScanBusy"));
+    assert!(last_log.message.contains("another scan is running"));
 
     request_simple(
         &mut app,
@@ -1515,7 +1515,7 @@ async fn request_simple_surfaces_wifi_error_and_client_error() {
 
     let last_log = app.log_view.logs.back().expect("must have logged an error");
     assert_eq!(last_log.level, LogLevel::Error);
-    assert!(last_log.message.contains("HostapdMissing"));
+    assert!(last_log.message.contains("hostapd is not installed"));
 
     let _ = server.await;
 }
@@ -2511,15 +2511,17 @@ fn connect_prompt_button_targets_match_live_and_offline_labels() {
             let label: String = (cancel.x..cancel.right())
                 .map(|x| buffer[(x, cancel.y)].symbol())
                 .collect();
+            assert_eq!(label, "[Cancel]");
+            assert_eq!(cancel.x, submit.right() + 2);
+            let focused = if field == WifiConnectField::Cancel {
+                cancel
+            } else {
+                submit
+            };
             assert_eq!(
-                label,
-                if field == WifiConnectField::Cancel {
-                    "▶ [ Cancel (Esc) ]"
-                } else {
-                    "  [ Cancel ]"
-                }
+                buffer[(focused.x, focused.y)].bg,
+                crate::tui::theme::SELECTED_BG
             );
-            assert_eq!(cancel.x, submit.right() + 4);
         }
     }
 }
@@ -2846,8 +2848,8 @@ async fn ap_review_shows_all_radio_changes_with_scrollable_details_and_fixed_act
         );
         for expected in [
             "Country: UA → DE",
-            "Client isolation: false → true",
-            "Hidden SSID: false → true",
+            "Client isolation: off → on",
+            "Hidden SSID: off → on",
             "Max clients: 32 → 33",
         ] {
             assert!(text.contains(expected), "missing {expected}");

@@ -5,6 +5,7 @@ use super::*;
 pub(crate) struct ActionBar {
     items: Vec<(Rect, String, usize)>,
     width: u16,
+    inline: bool,
 }
 
 impl ActionBar {
@@ -35,7 +36,18 @@ impl ActionBar {
                 (rect, text, slot)
             })
             .collect();
-        Self { items, width }
+        Self {
+            items,
+            width,
+            inline: false,
+        }
+    }
+
+    /// Keep a destructive last action next to the others. Used where it is one
+    /// of the expected answers rather than a rarely needed extra.
+    pub(crate) fn inline(mut self) -> Self {
+        self.inline = true;
+        self
     }
 
     pub(crate) fn height(&self) -> u16 {
@@ -58,7 +70,7 @@ impl ActionBar {
         let top = area.bottom().saturating_sub(self.height()).max(area.y);
         for (index, (mut rect, text, slot)) in self.items.into_iter().enumerate() {
             let warning = warnings.contains(&slot);
-            if warning && index == last {
+            if warning && index == last && !self.inline {
                 rect.x = self.width.saturating_sub(rect.width);
             }
             rect.x += area.x;
@@ -70,7 +82,11 @@ impl ActionBar {
             let style = if selected == Some(slot) {
                 Style::default()
                     .fg(theme::SELECTED_FG)
-                    .bg(theme::SELECTED_BG)
+                    .bg(if warning {
+                        theme::WARN
+                    } else {
+                        theme::SELECTED_BG
+                    })
                     .add_modifier(Modifier::BOLD)
             } else if warning {
                 Style::default().fg(theme::WARN)

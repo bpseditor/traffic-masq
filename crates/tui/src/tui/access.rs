@@ -130,7 +130,10 @@ pub(crate) async fn open_access_editor(app: &mut TuiApp, client: &ApiClient) {
         Ok(Response::Error { message }) => app.push_message(LogLevel::Error, message),
         Ok(response) => app.push_message(
             LogLevel::Error,
-            format!("Unexpected daemon response: {response:?}"),
+            format!(
+                "Unexpected daemon response: {}",
+                crate::tui::api::describe(&response)
+            ),
         ),
         Err(error) => app.push_message(LogLevel::Error, error.to_string()),
     }
@@ -158,18 +161,11 @@ pub(crate) fn render_access(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mu
         return;
     };
 
-    let field_style = |field: AccessField| {
-        if editor.field == field {
-            Style::default().fg(theme::ACCENT)
-        } else {
-            Style::default()
-        }
-    };
     let row = |label: &str, value: String, field: AccessField| {
         field_row(
             &format!("{label}: {value}"),
             editor.field == field,
-            field_style(field),
+            Style::default(),
         )
     };
     let text_row = |label: &str, value: &str, field: AccessField| {
@@ -179,20 +175,12 @@ pub(crate) fn render_access(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mu
             editor.field == field,
             editor.cursor,
             true,
-            field_style(field),
-        )
-    };
-
-    let action_row = |label: &str, field: AccessField| {
-        field_row(
-            label,
-            editor.field == field,
-            Style::default().fg(theme::ACCENT),
+            Style::default(),
         )
     };
 
     let active_summary = format!(
-        "Current process: {} on {}",
+        "Now: {} on {}",
         if editor.active.enabled {
             "HTTPS enabled"
         } else {
@@ -200,31 +188,21 @@ pub(crate) fn render_access(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mu
         },
         editor.active.listen
     );
-    let mut lines = vec![
+    let lines = vec![
         Line::from(active_summary),
         Line::styled(
             format!(
-                "Current cert/key: {} | {}",
-                editor.active.certificate_path.as_deref().unwrap_or("<none>"),
-                editor.active.private_key_path.as_deref().unwrap_or("<none>"),
+                "Certificate: {} · key: {}",
+                editor.active.certificate_path.as_deref().unwrap_or("none"),
+                editor.active.private_key_path.as_deref().unwrap_or("none"),
             ),
             Style::default().fg(theme::MUTED),
         ),
+        super::layout::saved_state(editor.override_active, editor.restart_required),
         Line::from(""),
-        Line::styled(
-            format!(
-                "Saved override: {} | restart required: {}",
-                editor.override_active, editor.restart_required
-            ),
-            Style::default().fg(if editor.restart_required {
-                theme::WARN
-            } else {
-                theme::GOOD
-            }),
-        ),
         row(
             "Enabled after restart",
-            editor.desired.enabled.to_string(),
+            if editor.desired.enabled { "on" } else { "off" }.to_string(),
             AccessField::Enabled,
         ),
         text_row(
@@ -243,46 +221,36 @@ pub(crate) fn render_access(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mu
             AccessField::PrivateKeyPath,
         ),
         Line::styled(
-            "HTTPS settings are persisted immediately but only take effect after restarting traffic-masqd.",
-            Style::default().fg(theme::WARN),
+            "Saved immediately; takes effect after restarting traffic-masqd.",
+            Style::default().fg(theme::MUTED),
         ),
         Line::styled(
             "Expose only on trusted interfaces; remote access still requires bearer authentication over TLS.",
             Style::default().fg(theme::MUTED),
         ),
-        Line::styled(
-            "arrows: move | Enter: activate | type or arrows to edit",
-            Style::default().fg(theme::MUTED),
-        ),
-        Line::from(""),
     ];
 
-    let mut button_rows: Vec<(u16, &str, usize)> = Vec::new();
-
-    button_rows.push((lines.len() as u16, ACCESS_SAVE_LABEL, 0));
-    lines.push(action_row(ACCESS_SAVE_LABEL, AccessField::Save));
-
-    button_rows.push((lines.len() as u16, ACCESS_RESET_LABEL, 1));
-    lines.push(action_row(ACCESS_RESET_LABEL, AccessField::Reset));
-
-    button_rows.push((lines.len() as u16, ACCESS_RELOAD_LABEL, 2));
-    lines.push(action_row(ACCESS_RELOAD_LABEL, AccessField::Reload));
-
-    let block = panel("HTTPS access");
+    let block = panel("Settings · HTTPS access");
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    for (row_index, label, slot) in button_rows {
-        app.ui.buttons.push((
-            Rect {
-                x: inner.x,
-                y: inner.y + row_index,
-                width: label.len() as u16,
-                height: 1,
-            },
-            slot,
-        ));
-    }
-    frame.render_widget(Paragraph::new(lines), inner);
+    let bar = super::layout::ActionBar::new(
+        inner.width,
+        [ACCESS_SAVE_LABEL, ACCESS_RESET_LABEL, ACCESS_RELOAD_LABEL],
+    );
+    let [inner, controls] = bar.split(inner);
+    let lines: Vec<_> = lines
+        .into_iter()
+        .flat_map(|line| super::layout::wrap_notes(line, inner.width))
+        .collect();
+    let offset = super::layout::focused_lines_offset(&lines, inner.height) as u16;
+    frame.render_widget(
+        Paragraph::new(super::layout::highlight_focus(lines, inner.width)).scroll((offset, 0)),
+        inner,
+    );
+    let selected = [AccessField::Save, AccessField::Reset, AccessField::Reload]
+        .iter()
+        .position(|field| *field == editor.field);
+    bar.render(frame, controls, &mut app.ui, selected, &[1]);
 }
 
 pub(crate) fn focus_action(app: &mut TuiApp, slot: usize) {
@@ -362,7 +330,10 @@ pub(crate) async fn submit_access_settings(app: &mut TuiApp, client: &ApiClient)
         Ok(Response::Error { message }) => app.push_message(LogLevel::Error, message),
         Ok(response) => app.push_message(
             LogLevel::Error,
-            format!("Unexpected daemon response: {response:?}"),
+            format!(
+                "Unexpected daemon response: {}",
+                crate::tui::api::describe(&response)
+            ),
         ),
         Err(error) => app.push_message(LogLevel::Error, error.to_string()),
     }
@@ -392,7 +363,10 @@ pub(crate) async fn reset_access_settings(app: &mut TuiApp, client: &ApiClient) 
         Ok(Response::Error { message }) => app.push_message(LogLevel::Error, message),
         Ok(response) => app.push_message(
             LogLevel::Error,
-            format!("Unexpected daemon response: {response:?}"),
+            format!(
+                "Unexpected daemon response: {}",
+                crate::tui::api::describe(&response)
+            ),
         ),
         Err(error) => app.push_message(LogLevel::Error, error.to_string()),
     }

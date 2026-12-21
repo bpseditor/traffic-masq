@@ -52,7 +52,7 @@ async fn dashboard_switches_between_traffic_and_numeric_statistics() {
         (
             KeyCode::Char('2'),
             DashboardPane::Statistics,
-            "Statistics: eth1",
+            "Statistics · eth1",
         ),
     ] {
         handle_dashboard_key(&mut app, key, &client, false).await;
@@ -77,7 +77,7 @@ async fn dashboard_switches_between_traffic_and_numeric_statistics() {
     let text: String = (0..24)
         .flat_map(|y| (0..100).map(move |x| buffer[(x, y)].symbol()))
         .collect();
-    assert!(text.contains("Statistics: eth1"));
+    assert!(text.contains("Statistics · eth1"));
 }
 
 #[test]
@@ -230,7 +230,7 @@ fn dashboard_graphs_follow_each_interface_and_hide_in_small_windows() {
         } else if row_height == 2 {
             assert_eq!(area.height, 4);
             for row in 0..2 {
-                let y = area.y + row * 2 + 1;
+                let y = area.y + row * 2;
                 let details: String = (area.x..area.right())
                     .map(|x| buffer[(x, y)].symbol())
                     .collect();

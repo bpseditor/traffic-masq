@@ -71,7 +71,7 @@ async fn editor_falls_back_to_status_address_ignoring_link_local() {
             serde_json::json!({"type": "dhcp_dns_defaults", "settings": {"servers": ["9.9.9.9", "8.8.8.8"]}}),
             serde_json::json!({"type": "interface_config", "interface": "lan0",
                 "allow_management_change": false,
-                "config": null}),
+                "config": {"role": "output", "managed": true}}),
         ] {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut request = Vec::new();
@@ -139,7 +139,7 @@ async fn editor_leaves_fields_empty_if_only_link_local_address_present() {
             serde_json::json!({"type": "dhcp_dns_defaults", "settings": {"servers": []}}),
             serde_json::json!({"type": "interface_config", "interface": "lan0",
                 "allow_management_change": false,
-                "config": null}),
+                "config": {"role": "output", "managed": true}}),
         ] {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut request = Vec::new();
@@ -197,11 +197,8 @@ fn formats_mac_address_with_zero_padding() {
 
 #[test]
 fn formats_lease_expiration_relative_to_current_time() {
-    assert_eq!(
-        format_lease_expiration(1_100, 1_000),
-        "100s remaining (unix 1100)"
-    );
-    assert_eq!(format_lease_expiration(1_000, 1_000), "expired (unix 1000)");
+    assert_eq!(format_lease_expiration(1_100, 1_000), "in 00:01:40");
+    assert_eq!(format_lease_expiration(1_000, 1_000), "expired");
 }
 
 #[test]
@@ -522,7 +519,7 @@ async fn lease_end_scroll_fills_the_page_and_filtering_clamps_it() {
         .draw(|frame| render_dhcp_leases(frame, frame.area(), &mut app))
         .unwrap();
     handle_dhcp_leases_key(&mut app, KeyCode::End, &client).await;
-    assert_eq!(app.dhcp_ui.dhcp_leases.as_ref().unwrap().scroll, 14);
+    assert_eq!(app.dhcp_ui.dhcp_leases.as_ref().unwrap().scroll, 15);
     app.dhcp_ui.dhcp_leases.as_mut().unwrap().query = "10.0.0.30".into();
     app.dhcp_ui.dhcp_leases.as_mut().unwrap().error = Some("test refresh failure".into());
     terminal
@@ -537,7 +534,7 @@ async fn lease_end_scroll_fills_the_page_and_filtering_clamps_it() {
         .map(|cell| cell.symbol())
         .collect::<String>();
     assert!(text.contains("STALE: test refresh failure"));
-    assert!(text.contains("Showing 1/30"));
+    assert!(text.contains("1 of 30 shown"));
     assert!(text.contains("10.0.0.30"));
 }
 
@@ -638,5 +635,87 @@ async fn server_exit_checks_values_and_preserves_invalid_edits_until_discard() {
         }
         assert_eq!(app.screen, Screen::DhcpInterfaceList);
         assert!(app.dhcp_ui.dhcp_editor.is_none());
+    }
+}
+
+#[tokio::test]
+async fn typing_replaces_a_suggested_address_and_errors_name_the_field() {
+    let client = ApiClient::new("/must-not-connect.sock");
+    let mut app = TuiApp::default();
+    DhcpEditor {
+        interface: "lan1".into(),
+        offline_intent: None,
+        field: DhcpField::PoolStart,
+        pool_start: "192.168.60.2".into(),
+        pool_end: "192.168.60.254".into(),
+        router: "192.168.60.1".into(),
+        dns_servers: "1.1.1.1".into(),
+        lease_seconds: "86400".into(),
+        cursor: 12,
+    }
+    .open(&mut app);
+    for c in "10.0.0.9".chars() {
+        handle_dhcp_editor_key(&mut app, KeyCode::Char(c), &client).await;
+    }
+    // Moving the cursor first edits the value in place.
+    handle_dhcp_editor_key(&mut app, KeyCode::Down, &client).await;
+    handle_dhcp_editor_key(&mut app, KeyCode::End, &client).await;
+    handle_dhcp_editor_key(&mut app, KeyCode::Char('9'), &client).await;
+    let editor = app.dhcp_ui.dhcp_editor.as_mut().unwrap();
+    assert_eq!(editor.pool_start, "10.0.0.9");
+    assert_eq!(editor.pool_end, "192.168.60.2549");
+    editor.field = DhcpField::Save;
+    handle_dhcp_editor_key(&mut app, KeyCode::Enter, &client).await;
+    assert_eq!(
+        app.dhcp_ui.dhcp_editor.as_ref().unwrap().field,
+        DhcpField::PoolEnd
+    );
+    assert!(app.message.as_deref().unwrap().contains("Pool end"));
+}
+
+#[tokio::test]
+async fn editor_does_not_open_for_a_port_the_daemon_would_reject() {
+    let config = |managed: bool, role: &str| {
+        serde_json::from_value(serde_json::json!({"role": role, "managed": managed})).unwrap()
+    };
+    for config in [
+        None,
+        Some(config(false, "output")),
+        Some(config(true, "input")),
+    ] {
+        let mock = crate::tui::test_api::mock(vec![
+            Response::DhcpConfig {
+                interface: "lan0".into(),
+                spec: None,
+            },
+            Response::DhcpDnsDefaults {
+                settings: Default::default(),
+            },
+            Response::InterfaceConfig {
+                wifi_concurrent_support: None,
+                interface: "lan0".into(),
+                config,
+                allow_management_change: false,
+            },
+        ])
+        .await;
+        let mut app = TuiApp {
+            screen: Screen::DhcpInterfaceList,
+            ..Default::default()
+        };
+        app.dashboard.interfaces.push(
+            serde_json::from_value(serde_json::json!({
+                "interface": {"index": 1, "name": "lan0", "is_up": true},
+                "ipv4_addresses": []
+            }))
+            .unwrap(),
+        );
+        open_dhcp_editor(&mut app, &mock.client).await;
+        assert_eq!(app.screen, Screen::DhcpInterfaceList);
+        assert!(app
+            .message
+            .as_deref()
+            .unwrap()
+            .contains("not a managed Output"));
     }
 }

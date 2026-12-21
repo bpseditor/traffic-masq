@@ -42,6 +42,7 @@ mod interface_status;
 mod interfaces;
 mod layout;
 mod logs;
+mod pending_outcome;
 mod pending_transactions;
 mod port_forwarding;
 mod router;
@@ -84,6 +85,8 @@ pub(crate) mod theme {
     pub const BORDER: Color = Color::DarkGray;
     pub const SELECTED_BG: Color = Color::Cyan;
     pub const SELECTED_FG: Color = Color::Black;
+    /// Background of the focused row in lists, menus and forms.
+    pub const FOCUS_BG: Color = Color::Rgb(25, 49, 66);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -290,6 +293,9 @@ struct TuiApp {
     pub(crate) randomize_mac_default: bool,
     ui: UiLayout,
     message: Option<String>,
+    message_level: LogLevel,
+    message_lifetime: MessageLifetime,
+    message_seq: u64,
     help_open: bool,
     message_open: bool,
     message_scroll: u16,
@@ -323,6 +329,9 @@ impl Default for TuiApp {
             randomize_mac_default: true,
             ui: UiLayout::default(),
             message: None,
+            message_level: LogLevel::Info,
+            message_lifetime: MessageLifetime::Screen,
+            message_seq: 0,
             help_open: false,
             message_open: false,
             message_scroll: 0,
@@ -340,11 +349,86 @@ impl Default for TuiApp {
     }
 }
 
+/// How long the footer keeps a message. The session log is unaffected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MessageLifetime {
+    /// Until the user acts again.
+    NextInput,
+    /// Until the user leaves the screen.
+    Screen,
+    /// Background results must survive a tab switch made at the same moment.
+    Until(Instant),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct MessageContext {
+    seq: u64,
+    screen: Screen,
+    pane: router::RouterPane,
+    /// The change whose confirmation screen is open.
+    confirming: Option<String>,
+}
+
 impl TuiApp {
+    fn message_context(&self) -> MessageContext {
+        MessageContext {
+            seq: self.message_seq,
+            screen: self.screen,
+            pane: self.router.pane,
+            confirming: confirmation::open_token(self),
+        }
+    }
+
+    /// Drop a message that no longer describes what the user is looking at.
+    fn expire_message(&mut self, before: &MessageContext) {
+        if before.seq != self.message_seq || self.message_open {
+            return;
+        }
+        let moved = (before.screen, before.pane) != (self.screen, self.router.pane);
+        // An older result next to a newly applied change reads as its outcome.
+        let confirming = confirmation::open_token(self);
+        let superseded = confirming.is_some() && confirming != before.confirming;
+        if superseded
+            || match self.message_lifetime {
+                MessageLifetime::NextInput => true,
+                MessageLifetime::Screen => moved,
+                MessageLifetime::Until(time) => moved && Instant::now() >= time,
+            }
+        {
+            self.message = None;
+        }
+    }
+
+    /// Show text in the footer without writing it to the session log.
+    pub(crate) fn show_message(&mut self, level: logs::LogLevel, text: impl Into<String>) {
+        self.message = Some(text.into());
+        self.message_level = level;
+        self.message_lifetime = MessageLifetime::Screen;
+        self.message_seq = self.message_seq.wrapping_add(1);
+    }
+
+    /// Reject a form value. The log keeps it; the footer drops it once the user
+    /// goes on, so a corrected form does not look rejected.
+    pub(crate) fn push_input_error(&mut self, text: impl Into<String>) {
+        self.push_message(LogLevel::Warn, text);
+        self.message_lifetime = MessageLifetime::NextInput;
+    }
+
+    /// Explain why a key did nothing. Repeated presses must not fill the log.
+    pub(crate) fn push_hint(&mut self, text: impl Into<String>) {
+        self.show_message(LogLevel::Warn, text);
+        self.message_lifetime = MessageLifetime::NextInput;
+    }
+
+    pub(crate) fn push_sticky_message(&mut self, level: logs::LogLevel, text: impl Into<String>) {
+        self.push_message(level, text);
+        self.message_lifetime = MessageLifetime::Until(Instant::now() + Duration::from_secs(20));
+    }
+
     pub(crate) fn push_message(&mut self, level: logs::LogLevel, text: impl Into<String>) {
         let follow_log_tail = self.log_view.logs_scroll >= self.log_view.logs_max_scroll;
         let text = logs::with_troubleshooting_hint(level, text.into());
-        self.message = Some(text.clone());
+        self.show_message(level, text.clone());
         self.log_view.logs.push_back(logs::LogEntry {
             at_unix: current_unix_time(),
             level,
@@ -602,12 +686,16 @@ async fn run_loop(
                     break;
                 }
                 app.last_drawn_view = None;
-                has_authenticated = true;
+                let resumed = std::mem::replace(&mut has_authenticated, true);
                 last_refresh = None;
                 match session::remember(client).await {
                     Ok(_) => app.push_message(
                         LogLevel::Info,
-                        "Authenticated. Inspect pending state before retrying any operation.",
+                        if resumed {
+                            "Signed in again. Check pending changes before retrying an operation."
+                        } else {
+                            "Signed in."
+                        },
                     ),
                     Err(error) => app.push_message(
                         LogLevel::Warn,
@@ -633,6 +721,7 @@ async fn run_loop(
                     } else {
                         load_daemon_dashboard(client).await
                     };
+                    let revision = updated.inventory.as_ref().and(updated.intent_revision);
                     dashboard::accept_update(&mut app, updated);
                     if !direct
                         && matches!(
@@ -647,9 +736,7 @@ async fn run_loop(
                             app.dhcp_ui.dhcp_interfaces = running_interfaces;
                         }
                     }
-                    if !direct
-                        && matches!(app.screen, Screen::Dashboard | Screen::PendingTransactions)
-                    {
+                    if !direct {
                         pending_transactions::refresh(&mut app, client).await;
                     }
                     normalize_selection(&mut app);
@@ -657,6 +744,9 @@ async fn run_loop(
                         dashboard::refresh_sharing(&mut app, client).await;
                     }
                     refresh_pending_screen(&mut app);
+                    if !direct {
+                        pending_outcome::observe(&mut app, revision);
+                    }
                     dashboard::record_traffic_samples(&mut app);
 
                     if !direct && matches!(app.screen, Screen::Router | Screen::RouterPlan) {
@@ -733,12 +823,22 @@ async fn run_loop(
             } else {
                 None
             };
+            let input = input.filter(|input| {
+                let premature = confirmation::premature(&mut app, input, Instant::now());
+                if premature {
+                    app.push_hint(
+                        "Change applied temporarily. Check the connection, then confirm.",
+                    );
+                }
+                !premature
+            });
             if let Some(input) = input {
                 let snapshot = draw_app(terminal, &mut app, direct)?.buffer.clone();
                 let deadline = pending_deadline(&app);
                 let had_pending_change =
                     app.confirmation.pending.is_some() || app.router_ui.router_pending.is_some();
                 let action_client = client.cancellable();
+                let message_context = app.message_context();
                 let action = async {
                     match input {
                         Event::Key(key) if key.kind == event::KeyEventKind::Press => {
@@ -781,6 +881,7 @@ async fn run_loop(
                 {
                     app.should_quit = true;
                 }
+                app.expire_message(&message_context);
                 // A commit or rollback can change port ownership and running DHCP
                 // servers. Refresh before the next shortcut uses the old snapshot.
                 if had_pending_change
@@ -790,6 +891,11 @@ async fn run_loop(
                     last_refresh = None;
                 }
                 draw_app(terminal, &mut app, direct)?;
+                confirmation::guard_opened(
+                    &mut app,
+                    message_context.confirming.as_deref(),
+                    Instant::now(),
+                );
             }
 
             if terminal::size().is_err() {
@@ -862,10 +968,17 @@ async fn drive_ui(
                 let should_render = !cancellable
                     || elapsed >= Duration::from_millis(500)
                     || deadline.is_some();
+                let progress = if cancellable {
+                    Progress::Refreshing
+                } else if action_client.is_some_and(ApiClient::applying) {
+                    Progress::Applying
+                } else {
+                    Progress::Waiting
+                };
                 if should_render {
                     terminal.draw(|frame| {
                         cancel_target = render_operation_snapshot(
-                            frame, &snapshot, deadline, elapsed, cancellable, cancel_status.as_deref(),
+                            frame, &snapshot, deadline, elapsed, progress, cancel_status.as_deref(),
                         );
                     })?;
                 }
@@ -901,6 +1014,30 @@ fn operation_cancel_input(input: &Event, target: Option<ratatui::layout::Rect>) 
     }
 }
 
+/// One key per row, in the colours of the footer.
+fn help_line(key: &str, action: &str) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(
+            format!("{key:<14}"),
+            Style::default()
+                .fg(theme::ACCENT)
+                .add_modifier(ratatui::style::Modifier::BOLD),
+        ),
+        Span::raw(action.to_owned()),
+    ])
+}
+
+/// What the user is waiting for, and what a key press can do about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Progress {
+    /// A background read. Any input interrupts it.
+    Refreshing,
+    /// A request that finishes on its own: a scan, sign-in or confirmation.
+    Waiting,
+    /// A tentative network change that the daemon can cancel.
+    Applying,
+}
+
 /// Reuse the current frame while an API request runs. If the terminal is
 /// resized, discard the stale snapshot and redraw progress in the new geometry.
 /// Routine refreshes should finish without flashing a progress indicator.
@@ -909,7 +1046,7 @@ fn render_operation_snapshot(
     snapshot: &ratatui::buffer::Buffer,
     deadline: Option<u64>,
     elapsed: Duration,
-    cancellable: bool,
+    progress: Progress,
     status: Option<&str>,
 ) -> Option<ratatui::layout::Rect> {
     let area = frame.area();
@@ -918,14 +1055,14 @@ fn render_operation_snapshot(
     } else {
         frame.render_widget(ratatui::widgets::Clear, area);
     }
-    if cancellable && elapsed < Duration::from_millis(500) {
+    if progress == Progress::Refreshing && elapsed < Duration::from_millis(500) {
         return None;
     }
     if area.width < MIN_TERMINAL_WIDTH || area.height < MIN_TERMINAL_HEIGHT {
-        let message = if cancellable {
-            "Refreshing… resize to at least 80x24"
-        } else {
-            "Applying changes… Esc: request cancel; Q: exit after result"
+        let message = match progress {
+            Progress::Refreshing => "Refreshing… resize to at least 80x24",
+            Progress::Waiting => "Waiting for the daemon… Q: exit after result",
+            Progress::Applying => "Applying changes… Esc: request cancel; Q: exit after result",
         };
         frame.render_widget(
             Paragraph::new(status.unwrap_or(message))
@@ -945,16 +1082,16 @@ fn render_operation_snapshot(
         .unwrap_or_default();
     let message = format!(
         "{} {}s{remaining}. {}",
-        if cancellable {
-            "Refreshing"
-        } else {
-            "Applying changes"
+        match progress {
+            Progress::Refreshing => "Refreshing",
+            Progress::Waiting => "Waiting for the daemon",
+            Progress::Applying => "Applying changes",
         },
         elapsed.as_secs(),
-        if cancellable {
-            "Displayed data may be stale; input interrupts refresh"
-        } else {
-            "Esc / click status: request cancel; Q: exit after result"
+        match progress {
+            Progress::Refreshing => "Displayed data may be stale; input interrupts refresh",
+            Progress::Waiting => "Q: exit after result",
+            Progress::Applying => "Esc / click status: request cancel; Q: exit after result",
         },
     );
     // The first inner footer row contains key hints. The second contains the
@@ -966,7 +1103,7 @@ fn render_operation_snapshot(
         Paragraph::new(status.unwrap_or(&message)).style(Style::default().fg(theme::MUTED)),
         banner,
     );
-    (!cancellable).then_some(banner.intersection(area))
+    (progress == Progress::Applying).then_some(banner.intersection(area))
 }
 
 fn render_sign_in(
@@ -994,6 +1131,16 @@ fn render_sign_in(
             .block(layout::panel("traffic-masq · Sign in")),
         frame.area(),
     );
+}
+
+/// The daemon answers a wrong password with the same 401 as a missing session.
+fn sign_in_error(error: &anyhow::Error) -> String {
+    let text = error.to_string();
+    if text.contains("HTTP 401") {
+        "Incorrect password. Try again.".into()
+    } else {
+        format!("{text}. Try again.")
+    }
 }
 
 /// Run the authentication flow after session loss and restore access to protected screens.
@@ -1061,7 +1208,7 @@ async fn reauthenticate(
                         }
                         match result.context("authentication operation did not finish")? {
                             Ok(_) => return Ok(true),
-                            Err(error) => message = format!("{error}. Try again."),
+                            Err(error) => message = sign_in_error(&error),
                         }
                     }
                     other => {
@@ -1193,7 +1340,7 @@ async fn handle_mouse(app: &mut TuiApp, mouse: MouseEvent, client: &ApiClient, d
         return;
     }
     let point = (mouse.column, mouse.row);
-    if app.guide.open {
+    if app.guide.open && !app.confirmation.quit {
         setup::mouse(app, mouse, client).await;
         return;
     }
@@ -1594,13 +1741,17 @@ fn is_operation_exit_key(key: KeyEvent) -> bool {
 
 async fn handle_key_event(app: &mut TuiApp, key: KeyEvent, client: &ApiClient, direct: bool) {
     if is_quit_key(key) {
-        app.should_quit = true;
+        confirmation::request_exit(app);
         return;
     }
-    if app.guide.open && !key.modifiers.is_empty() && key.modifiers != KeyModifiers::SHIFT {
+    if app.guide.open
+        && !app.confirmation.quit
+        && !key.modifiers.is_empty()
+        && key.modifiers != KeyModifiers::SHIFT
+    {
         return;
     }
-    if app.confirmation.force_cancel.is_some() && key.modifiers.contains(KeyModifiers::CONTROL) {
+    if confirmation::overlay(app) && key.modifiers.contains(KeyModifiers::CONTROL) {
         return;
     }
     if key.modifiers == KeyModifiers::CONTROL && app.ui.input_enabled {
@@ -1620,6 +1771,15 @@ async fn handle_key_event(app: &mut TuiApp, key: KeyEvent, client: &ApiClient, d
                     direct,
                 );
                 navigate_to_section(app, target, client, direct).await;
+            }
+            KeyCode::Char('s')
+                if app.screen == Screen::InterfaceEditor
+                    && confirmation::current(app).is_none() =>
+            {
+                if let Some(editor) = app.interface_ui.editor.as_mut() {
+                    editor.field = interfaces::InterfaceEditorField::Save;
+                }
+                handle_key(app, KeyCode::Enter, client, direct).await;
             }
             KeyCode::Char('o') if app.screen == Screen::WifiConnectPrompt => {
                 if let Some(prompt) = app.wifi_ui.wifi_connect.as_mut() {
@@ -1650,7 +1810,7 @@ fn render(frame: &mut ratatui::Frame<'_>, app: &mut TuiApp, direct: bool) {
     let area = frame.area();
     frame.render_widget(ratatui::widgets::Clear, area);
     app.ui = UiLayout::default();
-    if app.confirmation.force_cancel.is_some() {
+    if confirmation::overlay(app) {
         if area.width < MIN_TERMINAL_WIDTH || area.height < MIN_TERMINAL_HEIGHT {
             frame.render_widget(Paragraph::new("Resize to confirm. Esc: back"), area);
             return;
@@ -1658,7 +1818,7 @@ fn render(frame: &mut ratatui::Frame<'_>, app: &mut TuiApp, direct: bool) {
         app.ui.input_enabled = true;
         app.ui.content_area = Some(area);
         confirmation::current(app)
-            .expect("force cancel dialog")
+            .expect("overlay dialog")
             .render_with_back(
                 frame,
                 area,
@@ -1691,10 +1851,19 @@ fn render(frame: &mut ratatui::Frame<'_>, app: &mut TuiApp, direct: bool) {
                 } else {
                     ""
                 };
+            let contact =
+                pending_outcome::network_contact(app) && pending_outcome::router_contact(app);
+            let countdown = if contact {
+                format!(
+                    "Rollback in {}s",
+                    deadline.saturating_sub(current_unix_time())
+                )
+            } else {
+                "No contact with the daemon; rollback unverified".into()
+            };
             frame.render_widget(
                 Paragraph::new(format!(
-                    "Rollback in {}s\nEnter: commit{rollback_hint}\nEsc: back\nQ: exit (timer continues)",
-                    deadline.saturating_sub(current_unix_time())
+                    "{countdown}\nEnter: commit{rollback_hint}\nEsc: back\nQ: exit (timer continues)"
                 ))
                 .wrap(ratatui::widgets::Wrap { trim: false })
                 .style(Style::default().fg(theme::WARN)),
@@ -1721,14 +1890,16 @@ fn render(frame: &mut ratatui::Frame<'_>, app: &mut TuiApp, direct: bool) {
     }
     if app.help_open {
         let mut lines = vec![
-            Line::from("Ctrl+P/Ctrl+N: previous/next section | Ctrl+C: quit"),
-            Line::from("Tab/Shift+Tab: focus | Ctrl+G: full operation message"),
+            help_line("Ctrl+P/N", "previous / next section"),
+            help_line("Tab", "focus; Shift+Tab goes back"),
+            help_line("Ctrl+G", "full operation message"),
+            help_line("Ctrl+C", "quit"),
             Line::from(""),
         ];
         lines.extend(
             layout::help_pairs(app)
                 .into_iter()
-                .map(|(key, action)| Line::from(format!("{key}: {action}"))),
+                .map(|(key, action)| help_line(key, action)),
         );
         lines.extend([
             Line::from(""),
@@ -1739,7 +1910,7 @@ fn render(frame: &mut ratatui::Frame<'_>, app: &mut TuiApp, direct: bool) {
         frame.render_widget(
             Paragraph::new(lines)
                 .wrap(ratatui::widgets::Wrap { trim: false })
-                .block(layout::panel("Help — Esc/Ctrl+K: close")),
+                .block(layout::panel("Help · Esc closes")),
             area,
         );
         return;
@@ -1755,9 +1926,7 @@ fn render(frame: &mut ratatui::Frame<'_>, app: &mut TuiApp, direct: bool) {
             Paragraph::new(format_message_lines(text))
                 .wrap(ratatui::widgets::Wrap { trim: false })
                 .scroll((app.message_scroll, 0))
-                .block(layout::panel(
-                    "Message — Up/Down: scroll; Esc/Ctrl+G: close",
-                )),
+                .block(layout::panel("Message · Esc closes")),
             area,
         );
         return;
@@ -1869,9 +2038,10 @@ fn focus_action_slot(app: &mut TuiApp, slot: usize) {
 
 async fn handle_key(app: &mut TuiApp, key: KeyCode, client: &ApiClient, direct: bool) {
     if !app.ui.input_enabled {
-        if app.confirmation.force_cancel.is_some() {
+        if confirmation::overlay(app) {
             if key == KeyCode::Esc {
                 app.confirmation.force_cancel = None;
+                app.confirmation.quit = false;
             }
             return;
         }
@@ -1942,7 +2112,7 @@ async fn handle_key(app: &mut TuiApp, key: KeyCode, client: &ApiClient, direct: 
         return;
     }
 
-    if app.guide.open {
+    if app.guide.open && !app.confirmation.quit {
         setup::key(app, key, client).await;
         return;
     }
@@ -1953,7 +2123,7 @@ async fn handle_key(app: &mut TuiApp, key: KeyCode, client: &ApiClient, direct: 
 
     let key = if let Some(dialog) = confirmation::current(app) {
         let count = if dialog.secondary.is_some() { 3 } else { 2 };
-        let discard = confirmation::discard_key(app.screen, &dialog);
+        let discard = confirmation::discard_key(app, &dialog);
         match key {
             KeyCode::PageUp => {
                 app.confirmation.confirmation_scroll =
@@ -2002,6 +2172,13 @@ async fn handle_key(app: &mut TuiApp, key: KeyCode, client: &ApiClient, direct: 
         app.confirmation.confirmation_scroll = 0;
         key
     };
+
+    if std::mem::take(&mut app.confirmation.quit) {
+        app.confirmation.confirmation_focus = 0;
+        app.confirmation.confirmation_scroll = 0;
+        app.should_quit = key == KeyCode::Enter;
+        return;
+    }
 
     if let Some(target) = app.confirmation.force_cancel.take() {
         app.confirmation.confirmation_focus = 0;
@@ -2152,10 +2329,11 @@ async fn handle_key(app: &mut TuiApp, key: KeyCode, client: &ApiClient, direct: 
 }
 
 fn refresh_pending_screen(app: &mut TuiApp) {
-    if app.screen != Screen::PendingChange {
-        return;
-    }
+    let visible = app.screen == Screen::PendingChange;
     let Some(change) = &app.confirmation.pending else {
+        if !visible {
+            return;
+        }
         app.screen = app.confirmation.pending_return_screen;
         return;
     };
@@ -2173,12 +2351,17 @@ fn refresh_pending_screen(app: &mut TuiApp) {
         return;
     }
     // A transaction may have been completed by another client before expiry.
-    {
+    // The outcome tracker reports the result of changes it has been watching.
+    let watched = app.confirmation.outcome.watches(&change.token);
+    app.confirmation.pending = None;
+    if !watched {
         app.push_message(
             LogLevel::Info,
             "Network transaction is no longer pending; outcome unknown. Inspect current interface state.",
         );
-        app.confirmation.pending = None;
+    }
+    // Leave other screens alone: an unrelated editor may be open there.
+    if visible {
         app.interface_ui.preview = None;
         app.interface_ui.editor = None;
         app.screen = app.confirmation.pending_return_screen;
@@ -2231,14 +2414,14 @@ fn format_addresses(status: &InterfaceStatus) -> Vec<Span<'static>> {
         spans.push(Span::styled(
             format!("{marker}{}/{}", address.address, address.prefix_len),
             Style::default().fg(if marker.is_empty() {
-                theme::MUTED
+                theme::TEXT
             } else {
                 theme::WARN
             }),
         ));
     }
     if spans.is_empty() {
-        spans.push(Span::raw("-"));
+        spans.push(Span::styled("—", Style::default().fg(theme::MUTED)));
     }
     spans
 }
@@ -2290,22 +2473,34 @@ async fn load_daemon_dashboard(client: &ApiClient) -> DashboardData {
             data.interfaces = interfaces;
             data.interfaces_updated = Some(Instant::now());
         }
-        other => errors.push(format!("Interfaces unavailable: {other:?}")),
+        other => errors.push(format!(
+            "Interfaces unavailable: {}",
+            crate::tui::api::describe_result(&other)
+        )),
     }
     match pending {
         Ok(Response::PendingNetworkChanges { changes }) => {
             data.pending_network_changes = changes;
             data.pending_known = true;
         }
-        other => errors.push(format!("Pending changes unavailable: {other:?}")),
+        other => errors.push(format!(
+            "Pending changes unavailable: {}",
+            crate::tui::api::describe_result(&other)
+        )),
     }
     match routes {
         Ok(Response::Routes { routes }) => data.routes = Some(routes),
-        other => errors.push(format!("Routes unavailable: {other:?}")),
+        other => errors.push(format!(
+            "Routes unavailable: {}",
+            crate::tui::api::describe_result(&other)
+        )),
     }
     match vpn_enabled {
         Ok(Response::VpnConfig { enabled }) => data.vpn_enabled = Some(enabled),
-        other => errors.push(format!("VPN configuration unavailable: {other:?}")),
+        other => errors.push(format!(
+            "VPN configuration unavailable: {}",
+            crate::tui::api::describe_result(&other)
+        )),
     }
     // Inventory already includes configuration at one revision. Only legacy
     // interface-only responses need separate configuration reads.
@@ -2334,7 +2529,8 @@ async fn load_daemon_dashboard(client: &ApiClient) -> DashboardData {
                     );
                 }
                 other => errors.push(format!(
-                    "Interface configuration unavailable ({name}): {other:?}"
+                    "Interface configuration unavailable ({name}): {}",
+                    crate::tui::api::describe_result(&other)
                 )),
             }
         }
@@ -2342,7 +2538,10 @@ async fn load_daemon_dashboard(client: &ApiClient) -> DashboardData {
     if data.vpn_enabled == Some(true) {
         match client.request(&Request::VpnPolicyStatus).await {
             Ok(Response::VpnPolicyStatus { status }) => data.vpn_status = Some(status),
-            other => errors.push(format!("VPN tunnel/policy unavailable: {other:?}")),
+            other => errors.push(format!(
+                "VPN tunnel/policy unavailable: {}",
+                crate::tui::api::describe_result(&other)
+            )),
         }
     }
     if errors.is_empty() {

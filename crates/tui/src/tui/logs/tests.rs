@@ -128,7 +128,7 @@ fn long_log_can_be_scrolled_to_its_hint() {
     let buffer = terminal.backend().buffer();
     // Join the visible content rows, excluding borders and padding. A word
     // may legitimately span two terminal rows.
-    let text: String = (1..7)
+    let text: String = (1..8)
         .map(|y| {
             let row: String = (1..49).map(|x| buffer[(x, y)].symbol()).collect();
             row.trim_end().to_string()

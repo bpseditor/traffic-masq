@@ -32,17 +32,16 @@ fn status(app: &TuiApp, name: &str) -> Status {
             .interfaces_updated
             .is_some_and(|time| time.elapsed().as_secs() >= 10);
     let link = match entry.map(|entry| entry.presence) {
-        Some(InterfacePresence::Missing) if !stale => "MISSING",
-        Some(InterfacePresence::Unknown) => "UNKNOWN",
+        Some(InterfacePresence::Missing) if !stale => "missing",
+        Some(InterfacePresence::Unknown) => "unknown",
         _ if stale => match observed {
-            Some(status) if status.interface.is_up => "last UP (stale)",
-            Some(_) => "last DOWN (stale)",
-            None => "UNKNOWN (stale)",
+            Some(status) if status.interface.is_up => "last up (stale)",
+            Some(_) => "last down (stale)",
+            None => "unknown (stale)",
         },
         _ => match observed {
-            Some(status) if status.interface.is_up => "UP",
-            Some(_) => "DOWN",
-            None => "UNKNOWN",
+            Some(status) => status.interface.link_state().label(),
+            None => "unknown",
         },
     };
     let managed = entry
@@ -81,6 +80,8 @@ fn status(app: &TuiApp, name: &str) -> Status {
         "restoring"
     } else {
         match entry.map(|entry| entry.readiness) {
+            // Readiness describes saved settings. Without any there are none.
+            Some(InterfaceReadiness::Ready) if managed == Some(false) => "not managed",
             Some(InterfaceReadiness::Ready) => "config ready",
             Some(InterfaceReadiness::Disabled) => "disabled",
             Some(InterfaceReadiness::WaitingDevice) => "waiting for device",
@@ -88,6 +89,10 @@ fn status(app: &TuiApp, name: &str) -> Status {
         }
     };
     Status { link, owner, state }
+}
+
+pub(super) fn link_label(app: &TuiApp, name: &str) -> &'static str {
+    status(app, name).link
 }
 
 pub(super) fn state_label(app: &TuiApp, name: &str) -> &'static str {
@@ -104,9 +109,9 @@ pub(super) fn summary(app: &TuiApp, name: &str) -> String {
 
 /// One palette for observed links across lists, sharing and editors.
 pub(super) fn link_color(link: &str) -> Color {
-    match link.to_ascii_uppercase().as_str() {
-        "UP" => theme::GOOD,
-        "DOWN" => theme::MUTED,
+    match link {
+        "up" => theme::GOOD,
+        "down" => theme::MUTED,
         _ => theme::WARN,
     }
 }
@@ -114,7 +119,7 @@ pub(super) fn link_color(link: &str) -> Color {
 fn state_color(state: &str) -> Color {
     match state {
         "config ready" => theme::GOOD,
-        "disabled" => theme::MUTED,
+        "disabled" | "not managed" => theme::MUTED,
         "rollback required" | "recovery required" | "commit indeterminate" => theme::BAD,
         _ => theme::WARN,
     }
@@ -188,15 +193,28 @@ pub(super) fn summary_line(app: &TuiApp, name: &str) -> Line<'static> {
     let status = status(app, name);
     Line::from(vec![
         Span::styled(status.link, Style::default().fg(link_color(status.link))),
-        Span::raw(format!(" · traffic-masq:{} · ", status.owner)),
+        Span::styled(
+            format!(" · traffic-masq:{} · ", status.owner),
+            Style::default().fg(theme::MUTED),
+        ),
         Span::styled(status.state, Style::default().fg(state_color(status.state))),
     ])
+}
+
+/// "Label: name · link · ownership · state" with the shared colours.
+pub(super) fn described_line(app: &TuiApp, label: &str, name: &str) -> Line<'static> {
+    let mut line = summary_line(app, name);
+    let relation =
+        relationship(app, name).map_or_else(String::new, |relation| format!(" ({relation})"));
+    line.spans
+        .insert(0, Span::raw(format!("{label}: {name}{relation} · ")));
+    line
 }
 
 pub(super) fn cell(app: &TuiApp, name: &str) -> ratatui::text::Text<'static> {
     let status = status(app, name);
     let link = if status.link.contains("stale") {
-        "STALE"
+        "stale"
     } else {
         status.link
     };
@@ -321,6 +339,21 @@ mod tests {
             );
             assert_eq!(summary_line(&app, "lan0").spans[0].style.fg, Some(expected));
         }
+        row.observation_stale = false;
+        row.observed.as_mut().unwrap().interface.is_up = true;
+        for (carrier, link) in [
+            (Some(true), "up"),
+            (Some(false), "no link"),
+            // An older daemon does not report it.
+            (None, "up"),
+        ] {
+            row.observed.as_mut().unwrap().interface.carrier = carrier;
+            app.dashboard.inventory = Some(vec![row.clone()]);
+            assert_eq!(link_label(&app, "lan0"), link);
+        }
+        row.configured.as_mut().unwrap().managed = false;
+        app.dashboard.inventory = Some(vec![row.clone()]);
+        assert_eq!(state_label(&app, "lan0"), "not managed");
         assert_eq!(state_color("config ready"), theme::GOOD);
         assert_eq!(state_color("awaiting confirmation"), theme::WARN);
         assert_eq!(state_color("recovery required"), theme::BAD);
@@ -421,16 +454,16 @@ mod tests {
         app.dashboard.inventory = Some(vec![row.clone()]);
         assert_eq!(
             summary(&app, "lan0"),
-            "DOWN · traffic-masq:on · config ready"
+            "down · traffic-masq:on · config ready"
         );
         row.observed.as_mut().unwrap().interface.is_up = true;
         row.configured.as_mut().unwrap().managed = false;
         row.readiness = InterfaceReadiness::Disabled;
         app.dashboard.inventory = Some(vec![row]);
-        assert_eq!(summary(&app, "lan0"), "UP · traffic-masq:off · disabled");
+        assert_eq!(summary(&app, "lan0"), "up · traffic-masq:off · disabled");
         assert_eq!(
             summary(&app, "unseen0"),
-            "UNKNOWN · traffic-masq:? · unknown"
+            "unknown · traffic-masq:? · unknown"
         );
     }
 
@@ -444,18 +477,18 @@ mod tests {
         app.dashboard.inventory = Some(vec![row]);
         assert_eq!(
             summary(&app, "lan0"),
-            "MISSING · traffic-masq:on · waiting for device"
+            "missing · traffic-masq:on · waiting for device"
         );
         let mut row = entry();
         row.presence = InterfacePresence::Unknown;
         app.dashboard.inventory = Some(vec![row]);
-        assert_eq!(summary(&app, "lan0"), "UNKNOWN · traffic-masq:on · unknown");
+        assert_eq!(summary(&app, "lan0"), "unknown · traffic-masq:on · unknown");
         let mut row = entry();
         row.observation_stale = true;
         app.dashboard.inventory = Some(vec![row]);
         assert_eq!(
             summary(&app, "lan0"),
-            "last UP (stale) · traffic-masq:on · unknown"
+            "last up (stale) · traffic-masq:on · unknown"
         );
     }
 
@@ -483,7 +516,7 @@ mod tests {
             }];
             assert_eq!(
                 summary(&app, "lan0"),
-                format!("UP · traffic-masq:on · {expected}")
+                format!("up · traffic-masq:on · {expected}")
             );
         }
     }
@@ -495,7 +528,7 @@ mod tests {
         super::super::dashboard::accept_update(&mut app, Default::default());
         assert_eq!(
             summary(&app, "lan0"),
-            "last UP (stale) · traffic-masq:on · unknown"
+            "last up (stale) · traffic-masq:on · unknown"
         );
     }
 
@@ -503,8 +536,8 @@ mod tests {
     fn current_inventory_takes_precedence_over_router_snapshot() {
         let mut app = TuiApp::default();
         app.router.saved_interfaces = vec![entry()];
-        assert!(summary(&app, "lan0").starts_with("UP"));
+        assert!(summary(&app, "lan0").starts_with("up"));
         app.dashboard.inventory = Some(vec![]);
-        assert_eq!(summary(&app, "lan0"), "UNKNOWN · traffic-masq:? · unknown");
+        assert_eq!(summary(&app, "lan0"), "unknown · traffic-masq:? · unknown");
     }
 }

@@ -1,7 +1,7 @@
 use super::*;
 use ratatui::{
     layout::Rect,
-    widgets::{Block, Borders, List, ListItem, ListState},
+    widgets::{List, ListItem, ListState},
 };
 use traffic_masq_protocol::{CoordinatorStatus, RouterRecoveryNotice};
 
@@ -26,6 +26,12 @@ impl View {
     pub(super) fn status_known(&self) -> bool {
         self.error.is_none()
     }
+    /// Token and rollback deadline of the last observed router transaction.
+    pub(super) fn router_deadline(&self) -> Option<(&str, Option<u64>)> {
+        self.router
+            .as_ref()
+            .map(|router| (router.token.as_str(), router.expires_at_unix))
+    }
     pub(super) fn recovery_hint(&self) -> Option<&'static str> {
         if !self.status_known() {
             return None;
@@ -45,6 +51,40 @@ impl View {
             }
             CoordinatorStatus::Idle | CoordinatorStatus::Pending => None,
         }
+    }
+}
+
+pub(super) fn status_label(status: CoordinatorStatus) -> &'static str {
+    match status {
+        CoordinatorStatus::Idle => "Idle",
+        CoordinatorStatus::Pending => "Awaiting confirmation",
+        CoordinatorStatus::RollbackFailed => "Rollback failed",
+        CoordinatorStatus::RecoveryRequired => "Recovery required",
+        CoordinatorStatus::CommitIndeterminate => "Commit outcome unknown",
+        CoordinatorStatus::RecoveredButJournalCleanupPending => "Restored, cleanup pending",
+    }
+}
+
+#[cfg(test)]
+pub(super) fn set_router(app: &mut TuiApp, router: Option<(&str, Option<u64>)>) {
+    app.pending_transactions.router = router.map(|(token, expires_at_unix)| RouterTransaction {
+        token: token.into(),
+        status: CoordinatorStatus::Pending,
+        expires_at_unix,
+        rollback_failure: None,
+        recovery: None,
+    });
+}
+
+/// Drop a router transaction whose result this client already received.
+pub(super) fn forget_router(app: &mut TuiApp, token: &str) {
+    if app
+        .pending_transactions
+        .router
+        .as_ref()
+        .is_some_and(|router| router.token == token)
+    {
+        app.pending_transactions.router = None;
     }
 }
 
@@ -102,8 +142,10 @@ pub(super) async fn refresh(app: &mut TuiApp, client: &ApiClient) {
         }
         other => {
             // Keep the last observation, but make its uncertainty visible.
-            app.pending_transactions.error =
-                Some(format!("Router pending status unavailable: {other:?}"));
+            app.pending_transactions.error = Some(format!(
+                "Router pending status unavailable: {}",
+                crate::tui::api::describe_result(&other)
+            ));
         }
     }
     let tokens = tokens(app);
@@ -135,20 +177,20 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
     for change in &app.dashboard.pending_network_changes {
         let status = if change.can_commit() {
             format!(
-                "Awaiting confirmation | rollback in {}s",
+                "Awaiting confirmation · rollback in {}s",
                 change.expires_at_unix.saturating_sub(now)
             )
         } else if change.can_rollback() {
             if router_first(app) {
-                "Recovery paused | try Router / VPN first".into()
+                "Recovery paused · try Router / VPN first".into()
             } else {
-                "Recovery required | Enter to retry or force cancel".into()
+                "Recovery required · Enter to retry or force cancel".into()
             }
         } else {
-            "Commit outcome unknown | rollback blocked".into()
+            "Commit outcome unknown · rollback blocked".into()
         };
         rows.push(ListItem::new(format!(
-            "{} | {status} | {}",
+            "{} · {status} · {}",
             change.interface, change.token
         )));
     }
@@ -161,7 +203,7 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
     {
         let timer = match status {
             CoordinatorStatus::RecoveryRequired if router_first(app) => {
-                "Try first | Enter for actions".into()
+                "Try first · Enter for actions".into()
             }
             CoordinatorStatus::RollbackFailed | CoordinatorStatus::RecoveryRequired => {
                 "Enter to retry or force cancel".into()
@@ -172,7 +214,8 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
                 .unwrap_or_else(|| "deadline unavailable / recovery".into()),
         };
         rows.push(ListItem::new(format!(
-            "Router / VPN | {status:?} | {timer} | {token}"
+            "Router / VPN · {} · {timer} · {token}",
+            status_label(*status)
         )));
     }
     let tokens = tokens(app);
@@ -188,18 +231,14 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
         rows.push(ListItem::new(error.clone()));
     }
     if rows.is_empty() {
-        rows.push(ListItem::new("No pending transactions"));
+        rows.push(ListItem::new("No pending changes"));
     }
     let row_count = rows.len();
-    let block = Block::default().borders(Borders::ALL);
+    let block = super::layout::panel("Pending changes");
     let inner = block.inner(area);
     let list = List::new(rows)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" Pending transactions — Enter/click: actions · Esc: back "),
-        )
-        .highlight_style(Style::default().fg(theme::SELECTED_FG).bg(theme::ACCENT))
+        .block(block)
+        .highlight_style(super::layout::selected_row())
         .highlight_symbol("▶ ");
     frame.render_stateful_widget(list, area, &mut app.pending_transactions.list);
     app.ui.list_area = Some(inner);
@@ -328,7 +367,7 @@ mod tests {
                     text.contains("Network pending status unavailable"),
                     "{text}"
                 );
-                assert!(!text.contains("No pending transactions"), "{text}");
+                assert!(!text.contains("No pending changes"), "{text}");
                 if let Some(change) = changes.first() {
                     assert!(text.contains(&change.token));
                 }
@@ -341,7 +380,7 @@ mod tests {
                 },
             );
             assert!(app.dashboard.pending_network_changes.is_empty());
-            assert!(list_text(&mut app).contains("No pending transactions"));
+            assert!(list_text(&mut app).contains("No pending changes"));
         }
     }
 
@@ -356,7 +395,7 @@ mod tests {
         refresh(&mut app, &mock.client).await;
         let text = list_text(&mut app);
         assert!(text.contains("Router pending status unavailable"));
-        assert!(!text.contains("No pending transactions"));
+        assert!(!text.contains("No pending changes"));
     }
 
     #[test]
@@ -446,7 +485,7 @@ mod tests {
         assert_eq!(app.pending_transactions.selected.as_deref(), Some("router"));
         let text = list_text(&mut app);
         assert!(text.contains("try Router / VPN first"));
-        assert!(text.contains("Try first | Enter for actions"));
+        assert!(text.contains("Try first · Enter for actions"));
         handle_key(&mut app, KeyCode::Up, &mock.client).await;
         refresh(&mut app, &mock.client).await;
         assert_eq!(

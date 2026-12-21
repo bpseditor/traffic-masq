@@ -189,7 +189,7 @@ pub(crate) fn render_log(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut T
         .direction(ratatui::layout::Direction::Vertical)
         .constraints([
             ratatui::layout::Constraint::Min(3),
-            ratatui::layout::Constraint::Length(4),
+            ratatui::layout::Constraint::Length(3),
         ])
         .split(area);
     let area = sections[0];
@@ -198,7 +198,7 @@ pub(crate) fn render_log(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut T
     if app.log_view.logs.is_empty() {
         app.log_view.logs_scroll = 0;
         app.log_view.logs_max_scroll = 0;
-        let block = panel("Session log | 2: daemon logs");
+        let block = panel("Log · Session");
         let inner = block.inner(area);
         frame.render_widget(block, area);
         frame.render_widget(
@@ -221,9 +221,14 @@ pub(crate) fn render_log(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut T
                 entry.level.label(),
                 entry.message
             );
-            wrap_log_message(&text, width)
-                .into_iter()
-                .map(move |line| Line::styled(line, Style::default().fg(entry.level.color())))
+            wrap_log_message(&text, width).into_iter().map(move |line| {
+                // Routine entries stay neutral so that problems stand out.
+                let style = match entry.level {
+                    LogLevel::Info => Style::default(),
+                    level => Style::default().fg(level.color()),
+                };
+                Line::styled(line, style)
+            })
         })
         .collect();
     let total = lines.len();
@@ -236,12 +241,12 @@ pub(crate) fn render_log(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut T
 
     let title = if visible < total {
         format!(
-            "Session log ({}-{} of {total})",
+            "Log · Session · {}-{} of {total}",
             offset + 1,
             offset + visible
         )
     } else {
-        "Session log | 2: daemon logs".to_string()
+        "Log · Session".to_string()
     };
     let block = panel(&title);
     let inner = block.inner(area);

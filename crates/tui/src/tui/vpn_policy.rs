@@ -107,7 +107,7 @@ pub(crate) fn render_vpn_policy(frame: &mut ratatui::Frame<'_>, area: Rect, app:
                 Style::default().fg(theme::MUTED),
             ));
         }
-        let block = panel("Standalone VPN policy — confirmation required");
+        let block = panel("Route · Standalone VPN policy");
         let inner = block.inner(area);
         frame.render_widget(block, area);
         let regions = ratatui::layout::Layout::vertical([
@@ -228,39 +228,24 @@ pub(crate) fn render_vpn_policy(frame: &mut ratatui::Frame<'_>, area: Rect, app:
             if mode_row_active { "▶ " } else { "  " },
             format_mode(data.pending_mode)
         ),
-        Style::default()
-            .fg(theme::ACCENT)
-            .add_modifier(Modifier::BOLD),
+        Style::default(),
     ));
-    lines.push(Line::styled(
-        "Up/Down: move | Enter: activate selected row | Esc: back",
-        Style::default().fg(theme::MUTED),
-    ));
-    lines.push(Line::from(""));
 
-    let row = |label: &str, field: VpnPolicyField| {
-        let active = data.field == field;
-        let marker = if active { "▶ " } else { "  " };
-        let style = if active {
-            Style::default()
-                .fg(theme::SELECTED_FG)
-                .bg(theme::SELECTED_BG)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default()
-                .fg(theme::ACCENT)
-                .add_modifier(Modifier::BOLD)
-        };
-        Line::styled(format!("{marker}{label}"), style)
-    };
-
-    let block = panel("Standalone VPN policy — confirmation required");
+    let block = panel("Route · Standalone VPN policy");
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    let bar = super::layout::ActionBar::new(
+        inner.width,
+        [
+            VPN_POLICY_APPLY_LABEL,
+            VPN_POLICY_CLEAR_LABEL,
+            VPN_POLICY_RELOAD_LABEL,
+        ],
+    );
     let chunks = ratatui::layout::Layout::vertical([
         ratatui::layout::Constraint::Length(u16::from(stale)),
         ratatui::layout::Constraint::Min(0),
-        ratatui::layout::Constraint::Length(3),
+        ratatui::layout::Constraint::Length(bar.height()),
     ])
     .split(inner);
     if stale {
@@ -273,24 +258,20 @@ pub(crate) fn render_vpn_policy(frame: &mut ratatui::Frame<'_>, area: Rect, app:
     let lines = super::layout::wrap_lines(lines, chunks[1].width);
     let offset = super::layout::focused_lines_offset(&lines, chunks[1].height);
     frame.render_widget(
-        Paragraph::new(lines.into_iter().skip(offset).collect::<Vec<_>>()),
+        Paragraph::new(super::layout::highlight_focus(
+            lines.into_iter().skip(offset).collect(),
+            chunks[1].width,
+        )),
         chunks[1],
     );
-    for (index, (label, field)) in [
-        (VPN_POLICY_APPLY_LABEL, VpnPolicyField::Apply),
-        (VPN_POLICY_CLEAR_LABEL, VpnPolicyField::ClearOverride),
-        (VPN_POLICY_RELOAD_LABEL, VpnPolicyField::Reload),
+    let selected = [
+        VpnPolicyField::Apply,
+        VpnPolicyField::ClearOverride,
+        VpnPolicyField::Reload,
     ]
-    .into_iter()
-    .enumerate()
-    {
-        let rect = Rect::new(chunks[2].x, chunks[2].y + index as u16, chunks[2].width, 1)
-            .intersection(chunks[2]);
-        if !rect.is_empty() {
-            frame.render_widget(Paragraph::new(row(label, field)), rect);
-            app.ui.buttons.push((rect, index));
-        }
-    }
+    .iter()
+    .position(|field| *field == data.field);
+    bar.render(frame, chunks[2], &mut app.ui, selected, &[]);
 }
 
 pub(crate) fn focus_action(app: &mut TuiApp, slot: usize) {
@@ -365,7 +346,10 @@ async fn read_policy(app: &mut TuiApp, client: &ApiClient, initialize: bool) {
         }
         Ok(Response::Error { message }) => app.vpn_policy.read_error = Some(message),
         Ok(response) => {
-            app.vpn_policy.read_error = Some(format!("Unexpected policy response: {response:?}"))
+            app.vpn_policy.read_error = Some(format!(
+                "Unexpected policy response: {}",
+                crate::tui::api::describe(&response)
+            ))
         }
         Err(error) => app.vpn_policy.read_error = Some(format!("Policy refresh failed: {error}")),
     }
@@ -404,9 +388,13 @@ async fn vpn_policy_set_mode(app: &mut TuiApp, client: &ApiClient) {
             app.push_message(LogLevel::Error, describe_vpn_policy_error(&detail));
             app.vpn_policy.error = Some(detail);
         }
-        Ok(response) => {
-            policy_action_error(app, format!("Unverified policy outcome: {response:?}"))
-        }
+        Ok(response) => policy_action_error(
+            app,
+            format!(
+                "Unverified policy outcome: {}",
+                crate::tui::api::describe(&response)
+            ),
+        ),
         Err(error) => policy_action_error(app, format!("Unverified policy outcome: {error}")),
     }
 }
@@ -434,9 +422,13 @@ async fn vpn_policy_clear_mode(app: &mut TuiApp, client: &ApiClient) {
             app.push_message(LogLevel::Error, describe_vpn_policy_error(&detail));
             app.vpn_policy.error = Some(detail);
         }
-        Ok(response) => {
-            policy_action_error(app, format!("Unverified policy outcome: {response:?}"))
-        }
+        Ok(response) => policy_action_error(
+            app,
+            format!(
+                "Unverified policy outcome: {}",
+                crate::tui::api::describe(&response)
+            ),
+        ),
         Err(error) => policy_action_error(app, format!("Unverified policy outcome: {error}")),
     }
 }

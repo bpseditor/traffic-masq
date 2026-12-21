@@ -1,4 +1,5 @@
 use super::*;
+use crate::tui::input::FormError;
 
 pub(super) fn cycle_output_interface(editor: &mut RouteEditor, forward: bool) {
     let mut options = vec![None];
@@ -17,113 +18,124 @@ pub(super) fn cycle_output_interface(editor: &mut RouteEditor, forward: bool) {
     editor.output_interface = options[next_idx].clone();
 }
 
-pub(super) fn save_route_editor(app: &mut TuiApp) {
-    let Some(ref mut editor) = app.router.editor else {
-        return;
-    };
-
-    let dest_raw = editor.destination.trim();
-    if dest_raw.is_empty() {
-        app.push_message(LogLevel::Error, "Destination prefix is required");
-        return;
+/// Read the form without touching the draft. Errors name the field to correct.
+fn validate_route(
+    editor: &RouteEditor,
+) -> Result<OwnedIpv4RouteConfig, FormError<RouteEditorField>> {
+    use RouteEditorField::{Destination, Gateway, Metric, OutputInterface, Table};
+    let text = editor.destination.trim();
+    if text.is_empty() {
+        return Err(FormError::field(
+            Destination,
+            "Destination prefix is required",
+        ));
     }
-    let dest_str = if !dest_raw.contains('/') {
-        format!("{dest_raw}/32")
-    } else {
-        dest_raw.to_string()
-    };
-    let destination: Ipv4Net = match dest_str.parse() {
-        Ok(dest) => dest,
-        Err(err) => {
-            app.push_message(
-                LogLevel::Error,
-                format!("Invalid destination prefix: {err}"),
-            );
-            return;
-        }
-    };
+    let destination: Ipv4Net = match text.split_once('/') {
+        None => text.parse::<Ipv4Addr>().map(Ipv4Net::from).ok(),
+        Some(_) => text.parse().ok(),
+    }
+    .ok_or_else(|| {
+        FormError::field(
+            Destination,
+            "Invalid destination prefix. Example: 10.0.0.0/24",
+        )
+    })?;
     if destination.addr() != destination.network() {
-        app.push_message(
-            LogLevel::Error,
+        return Err(FormError::field(
+            Destination,
             format!(
-                "Destination prefix {} has host bits set (did you mean {}?)",
-                destination,
+                "Destination prefix {destination} has host bits set (did you mean {}?)",
                 destination.trunc()
             ),
-        );
-        return;
+        ));
     }
 
-    let gw_str = editor.gateway.trim();
-    let gateway = if gw_str.is_empty() {
-        None
-    } else {
-        match gw_str.parse::<Ipv4Addr>() {
-            Ok(gw) => {
-                if gw.is_unspecified() || gw.is_broadcast() || gw.is_multicast() {
-                    app.push_message(
-                        LogLevel::Error,
-                        format!("Gateway cannot be unspecified, multicast, or broadcast: {gw}"),
-                    );
-                    return;
-                }
-                Some(gw)
+    let gateway = match editor.gateway.trim() {
+        "" => None,
+        text => {
+            let gateway: Ipv4Addr = text.parse().map_err(|_| {
+                FormError::field(
+                    Gateway,
+                    format!("Invalid gateway IPv4 \"{text}\". Example: 192.168.1.1"),
+                )
+            })?;
+            if gateway.is_unspecified() || gateway.is_broadcast() || gateway.is_multicast() {
+                return Err(FormError::field(
+                    Gateway,
+                    format!("Gateway cannot be unspecified, multicast, or broadcast: {gateway}"),
+                ));
             }
-            Err(err) => {
-                app.push_message(LogLevel::Error, format!("Invalid gateway IPv4: {err}"));
-                return;
-            }
+            Some(gateway)
         }
     };
-
-    let output_interface = editor.output_interface.clone();
-    if gateway.is_none() && output_interface.is_none() {
-        app.push_message(
-            LogLevel::Error,
+    if gateway.is_none() && editor.output_interface.is_none() {
+        return Err(FormError::field(
+            OutputInterface,
             "At least one of gateway or output interface must be specified",
-        );
-        return;
+        ));
     }
 
-    let table_str = editor.table.trim();
-    let table = match table_str.parse::<u32>() {
+    let table = match editor.table.trim().parse::<u32>() {
         Ok(255) => {
-            app.push_message(
-                LogLevel::Error,
+            return Err(FormError::field(
+                Table,
                 "Routing table 255 (local) is reserved by the kernel",
-            );
-            return;
+            ))
         }
-        Ok(t) if t > 0 => t,
+        Ok(table) if table > 0 => table,
         _ => {
-            app.push_message(LogLevel::Error, "Routing table must be a positive integer");
-            return;
+            return Err(FormError::field(
+                Table,
+                "Routing table must be a positive integer",
+            ))
         }
     };
-
-    let metric_str = editor.metric.trim();
-    let metric = if metric_str.is_empty() {
-        None
-    } else {
-        match metric_str.parse::<u32>() {
-            Ok(m) => Some(m),
-            Err(err) => {
-                app.push_message(LogLevel::Error, format!("Invalid metric: {err}"));
-                return;
-            }
-        }
+    let metric = match editor.metric.trim() {
+        "" => None,
+        text => Some(text.parse::<u32>().map_err(|_| {
+            FormError::field(
+                Metric,
+                format!("Invalid metric \"{text}\": number too large"),
+            )
+        })?),
     };
-
-    let allow_default = editor.allow_default_route_change;
-    let original = editor.original_route.clone();
-
-    let new_route = OwnedIpv4RouteConfig {
+    Ok(OwnedIpv4RouteConfig {
         destination,
         gateway,
-        output_interface: output_interface.clone(),
+        output_interface: editor.output_interface.clone(),
         table,
         metric,
+    })
+}
+
+/// Show an error next to its input and keep the form open.
+fn reject_route(app: &mut TuiApp, error: FormError<RouteEditorField>) {
+    app.push_input_error(error.message.clone());
+    if let Some(editor) = app.router.editor.as_mut() {
+        if let Some(field) = error.field {
+            editor.field = field;
+            editor.reset_cursor();
+        }
+        editor.error = Some(error);
+    }
+}
+
+pub(super) fn save_route_editor(app: &mut TuiApp) {
+    let Some(editor) = &app.router.editor else {
+        return;
     };
+    let new_route = match validate_route(editor) {
+        Ok(route) => route,
+        Err(error) => return reject_route(app, error),
+    };
+    let OwnedIpv4RouteConfig {
+        destination,
+        table,
+        metric,
+        ..
+    } = new_route;
+    let allow_default = editor.allow_default_route_change;
+    let original = editor.original_route.clone();
 
     // Keep the proposal and editor intact until all validation succeeds.
     let original_index = original.as_ref().and_then(|orig| {
@@ -138,6 +150,15 @@ pub(super) fn save_route_editor(app: &mut TuiApp) {
             })
     });
 
+    let collision = || {
+        FormError::field(
+            RouteEditorField::Metric,
+            format!(
+                "destination prefix {destination} in table {table} collides with existing route with identical metric {}",
+                metric.unwrap_or(0)
+            ),
+        )
+    };
     // Check duplicate in proposed_router_config
     if app
         .router
@@ -152,16 +173,7 @@ pub(super) fn save_route_editor(app: &mut TuiApp) {
                 && r.metric.unwrap_or(0) == new_route.metric.unwrap_or(0)
         })
     {
-        app.push_message(
-            LogLevel::Error,
-            format!(
-                "destination prefix {} in table {} collides with existing route with identical metric {}",
-                destination,
-                table,
-                metric.unwrap_or(0)
-            ),
-        );
-        return;
+        return reject_route(app, collision());
     }
 
     // Check collision against external routes in current route list
@@ -171,16 +183,7 @@ pub(super) fn save_route_editor(app: &mut TuiApp) {
             && r.destination.trunc() == new_route.destination.trunc()
             && r.metric.unwrap_or(0) == new_route.metric.unwrap_or(0)
     }) {
-        app.push_message(
-            LogLevel::Error,
-            format!(
-                "destination prefix {} in table {} collides with existing route with identical metric {}",
-                destination,
-                table,
-                metric.unwrap_or(0)
-            ),
-        );
-        return;
+        return reject_route(app, collision());
     }
 
     if let Some(index) = original_index {
@@ -417,6 +420,7 @@ pub(super) async fn open_route_editor_for_selected(app: &mut TuiApp, client: &Ap
         field: RouteEditorField::Destination,
         cursor,
         available_interfaces,
+        error: None,
     });
     app.router.warning_message = None;
     app.screen = Screen::RouteEditor;
@@ -435,6 +439,7 @@ pub(super) async fn open_route_editor_for_add(app: &mut TuiApp, client: &ApiClie
         field: RouteEditorField::Destination,
         cursor: 0,
         available_interfaces,
+        error: None,
     });
     app.router.warning_message = None;
     app.screen = Screen::RouteEditor;
@@ -458,9 +463,9 @@ pub(crate) fn render_route_editor(frame: &mut ratatui::Frame<'_>, area: Rect, ap
         return;
     };
     let title = if editor.original_route.is_some() {
-        "Route Editor - Edit Route"
+        "Route · Edit route"
     } else {
-        "Route Editor - Add Route"
+        "Route · Add route"
     };
     let block = panel(title);
     let inner = block.inner(area);
@@ -469,13 +474,11 @@ pub(crate) fn render_route_editor(frame: &mut ratatui::Frame<'_>, area: Rect, ap
     let field = |label: &str, value: &str, active: bool| {
         let marker = if active { "▶ " } else { "  " };
         let style = if active {
-            Style::default()
-                .fg(theme::ACCENT)
-                .add_modifier(Modifier::BOLD)
+            crate::tui::layout::selected_row()
         } else {
             Style::default()
         };
-        let mut spans = vec![Span::styled(format!("{marker}{:<32}: ", label), style)];
+        let mut spans = vec![Span::styled(format!("{marker}{label}: "), style)];
         spans.extend(super::super::input::render_value_with_cursor(
             value,
             editor.cursor,
@@ -488,32 +491,22 @@ pub(crate) fn render_route_editor(frame: &mut ratatui::Frame<'_>, area: Rect, ap
     let selector = |label: &str, value: &str, active: bool| {
         let marker = if active { "▶ " } else { "  " };
         let style = if active {
-            Style::default()
-                .fg(theme::ACCENT)
-                .add_modifier(Modifier::BOLD)
+            crate::tui::layout::selected_row()
         } else {
             Style::default()
         };
-        Line::styled(
-            format!("{marker}{:<32}: < {} > (Space to cycle)", label, value),
-            style,
-        )
+        Line::styled(format!("{marker}{label}: < {value} >"), style)
     };
 
     let toggle = |label: &str, val: bool, active: bool| {
         let marker = if active { "▶ " } else { "  " };
         let style = if active {
-            Style::default()
-                .fg(theme::ACCENT)
-                .add_modifier(Modifier::BOLD)
+            crate::tui::layout::selected_row()
         } else {
             Style::default()
         };
-        let check = if val { "[x] Yes" } else { "[ ] No" };
-        Line::styled(
-            format!("{marker}{:<32}: {} (Space/Enter to toggle)", label, check),
-            style,
-        )
+        let check = if val { "on" } else { "off" };
+        Line::styled(format!("{marker}{label}: {check}"), style)
     };
 
     let iface_display = editor
@@ -561,13 +554,26 @@ pub(crate) fn render_route_editor(frame: &mut ratatui::Frame<'_>, area: Rect, ap
         ),
     ];
 
+    if let Some((field, error)) = editor
+        .error
+        .as_ref()
+        .and_then(|error| Some((error.field?, error)))
+    {
+        // Rows are in field order; Save has no row of its own.
+        lines.insert(
+            (field as usize + 1).min(lines.len()),
+            Line::styled(format!("  Error: {error}"), Style::default().fg(theme::BAD)),
+        );
+    }
+    let lines: Vec<_> = lines
+        .into_iter()
+        .flat_map(|line| crate::tui::layout::wrap_notes(line, inner.width))
+        .collect();
+
     let bar = crate::tui::layout::ActionBar::new(inner.width, ["Save route"]);
     let [body, controls] = bar.split(inner);
-    lines.push(Line::styled(
-        "Tab: next field   Space: change option   Esc: cancel",
-        Style::default().fg(theme::MUTED),
-    ));
     let offset = crate::tui::layout::focused_lines_offset(&lines, body.height);
+    let lines = crate::tui::layout::highlight_focus(lines, body.width);
     frame.render_widget(Paragraph::new(lines).scroll((offset as u16, 0)), body);
     bar.render(
         frame,
@@ -590,6 +596,16 @@ pub(crate) async fn handle_route_editor_key(app: &mut TuiApp, key: KeyCode, _cli
         return;
     };
 
+    if !matches!(
+        key,
+        KeyCode::Tab | KeyCode::Down | KeyCode::BackTab | KeyCode::Up
+    ) && editor
+        .error
+        .as_ref()
+        .is_some_and(|error| error.field == Some(editor.field))
+    {
+        editor.error = None;
+    }
     match key {
         KeyCode::Esc => {
             app.router.editor = None;

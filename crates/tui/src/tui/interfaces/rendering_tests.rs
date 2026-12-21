@@ -104,7 +104,7 @@ fn preview_buttons_are_visible_and_cancel_has_a_click_target() {
     assert!(rect.y < 7);
     let buffer = terminal.backend().buffer();
     let row: String = (0..80).map(|x| buffer[(x, rect.y)].symbol()).collect();
-    assert!(row.contains("Cancel"));
+    assert!(row.contains("[Back to editing]"));
 }
 
 #[tokio::test]
@@ -269,6 +269,6 @@ fn inventory_scroll_and_details_follow_the_same_port_on_both_tabs() {
         let buf = term.backend().buffer();
         let line = |y| (0..80).map(|x| buf[(x, y)].symbol()).collect::<String>();
         assert!(line(rows.bottom() - 1).contains("▶ eth13"));
-        assert!(line(rows.bottom() + 1).contains("eth13   Enter"));
+        assert!(line(rows.bottom() + 1).contains("eth13 · Enter"));
     }
 }

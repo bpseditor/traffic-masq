@@ -1,15 +1,15 @@
 //! Shared presentation and input contract for immediate action confirmations.
 use super::{
     layout::{panel, UiLayout},
-    theme, Screen, TuiApp,
+    Screen, TuiApp,
 };
-use crossterm::event::KeyCode;
+use crossterm::event::{Event, KeyCode, MouseEventKind};
 use ratatui::{
     layout::{Constraint, Layout, Rect},
-    style::{Modifier, Style},
     text::Line,
     widgets::Paragraph,
 };
+use std::time::{Duration, Instant};
 
 pub(super) struct Dialog {
     pub(super) title: &'static str,
@@ -36,8 +36,11 @@ pub(super) fn key_for_slot(slot: usize) -> Option<KeyCode> {
 
 // Only editor exit dialogs opt into quick discard. Esc must keep cancelling
 // confirmations for network operations and saved configuration deletion.
-pub(super) fn discard_key(screen: Screen, dialog: &Dialog) -> Option<KeyCode> {
-    match screen {
+pub(super) fn discard_key(app: &TuiApp, dialog: &Dialog) -> Option<KeyCode> {
+    if overlay(app) {
+        return None;
+    }
+    match app.screen {
         Screen::InterfaceEditor | Screen::WifiEditor if dialog.secondary.is_some() => {
             Some(KeyCode::Delete)
         }
@@ -47,6 +50,114 @@ pub(super) fn discard_key(screen: Screen, dialog: &Dialog) -> Option<KeyCode> {
         | Screen::RouterSettings => Some(KeyCode::Enter),
         _ => None,
     }
+}
+
+/// Time an operator needs to notice that the confirmation screen has opened.
+const CONFIRMATION_GUARD: Duration = Duration::from_millis(700);
+
+/// Holds back activation on a confirmation screen that has only just appeared.
+///
+/// Apply and Confirm use the same key. A double press, a held key or input
+/// buffered while Apply was running must not commit a change unseen.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Guard {
+    until: Instant,
+}
+
+/// The change whose confirmation screen is open.
+pub(super) fn open_token(app: &TuiApp) -> Option<String> {
+    match app.screen {
+        Screen::PendingChange => app.confirmation.pending.as_ref().map(|c| c.token.clone()),
+        Screen::RouterPending => app
+            .router_ui
+            .router_pending
+            .as_ref()
+            .map(|pending| pending.token.clone()),
+        _ => None,
+    }
+}
+
+/// Call after each action, once its result has been drawn.
+pub(super) fn guard_opened(app: &mut TuiApp, before: Option<&str>, now: Instant) {
+    let open = open_token(app);
+    if open.is_none() {
+        app.confirmation.guard = None;
+    } else if open.as_deref() != before {
+        app.confirmation.guard = Some(Guard {
+            until: now + CONFIRMATION_GUARD,
+        });
+    }
+}
+
+/// Whether to drop this input. Repeated presses extend the wait, so holding
+/// the key down never confirms.
+pub(super) fn premature(app: &mut TuiApp, input: &Event, now: Instant) -> bool {
+    let activates = match input {
+        Event::Key(key) => key.code == KeyCode::Enter,
+        Event::Mouse(mouse) => matches!(mouse.kind, MouseEventKind::Down(_)),
+        _ => false,
+    };
+    match &mut app.confirmation.guard {
+        Some(guard) if activates && now < guard.until => {
+            guard.until = now + CONFIRMATION_GUARD;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Dialogs that cover the whole terminal, independent of the current screen.
+pub(super) fn overlay(app: &TuiApp) -> bool {
+    app.confirmation.quit || app.confirmation.force_cancel.is_some()
+}
+
+/// What closing the client leaves behind. Empty when nothing needs attention.
+fn exit_risks(app: &TuiApp) -> Vec<String> {
+    let mut risks = Vec::new();
+    if let Some((label, _)) = super::pending_outcome::header_label(app) {
+        risks.push(format!(
+            "Unconfirmed change —{}. The daemon keeps its timer after you quit.",
+            label.trim_end()
+        ));
+    }
+    if app.router.staged {
+        risks.push("Your router draft has not been applied and will be lost.".into());
+    }
+    if !app.interface_ui.interface_drafts.is_empty()
+        || app
+            .interface_ui
+            .editor
+            .as_ref()
+            .is_some_and(|editor| app.screen == Screen::InterfaceEditor && editor.dirty())
+    {
+        risks.push("Unsaved interface edits will be lost.".into());
+    }
+    if !app.wifi_ui.ap_drafts.is_empty() {
+        risks.push("Unsaved access point drafts will be lost.".into());
+    }
+    risks
+}
+
+/// Ctrl+C leaves at once unless something would be lost; a second press always leaves.
+pub(super) fn request_exit(app: &mut TuiApp) {
+    if !app.ui.input_enabled || app.confirmation.quit || exit_risks(app).is_empty() {
+        app.should_quit = true;
+    } else {
+        ask_to_quit(app);
+    }
+}
+
+pub(super) fn ask_to_quit(app: &mut TuiApp) {
+    app.help_open = false;
+    app.message_open = false;
+    app.confirmation.force_cancel = None;
+    app.confirmation.quit = true;
+    app.confirmation.confirmation_scroll = 0;
+    app.confirmation.confirmation_focus = if exit_risks(app).is_empty() {
+        Action::Execute as usize
+    } else {
+        Action::Cancel as usize
+    };
 }
 
 pub(super) fn recovery_target(app: &TuiApp) -> Option<(Screen, String)> {
@@ -71,6 +182,16 @@ pub(super) fn recovery_target(app: &TuiApp) -> Option<(Screen, String)> {
 }
 
 pub(super) fn current(app: &TuiApp) -> Option<Dialog> {
+    if app.confirmation.quit {
+        let mut lines = exit_risks(app);
+        lines.push("The daemon keeps running and saved network settings stay in place.".into());
+        return Some(Dialog {
+            title: "Quit traffic-masq?",
+            action: "Quit",
+            secondary: None,
+            lines,
+        });
+    }
     if let Some((screen, _)) = &app.confirmation.force_cancel {
         let scope = if *screen == Screen::RouterPending {
             "Router: sharing may wait for a missing link or gateway."
@@ -123,7 +244,12 @@ impl Dialog {
         focus: usize,
         scroll: u16,
     ) {
-        self.render_with_back(frame, area, ui, focus, scroll, "Cancel");
+        let back = if self.action.starts_with("Discard") {
+            "Continue editing"
+        } else {
+            "Cancel"
+        };
+        self.render_with_back(frame, area, ui, focus, scroll, back);
     }
 
     pub(super) fn render_with_back(
@@ -135,72 +261,53 @@ impl Dialog {
         scroll: u16,
         back: &str,
     ) {
-        let block = panel(&format!("{} · PgUp/PgDn: details", self.title));
+        let block = panel(self.title);
         let inner = block.inner(area);
         frame.render_widget(block, area);
-        let chunks = Layout::vertical([
+        // Slots follow `Action`.
+        let mut labels = vec![
+            self.action,
+            if self.secondary.is_some() {
+                "Continue editing"
+            } else {
+                back
+            },
+        ];
+        labels.extend(self.secondary);
+        let bar = super::layout::ActionBar::new(inner.width, labels).inline();
+        let [body, hint, controls] = Layout::vertical([
             Constraint::Min(0),
-            Constraint::Length(if self.secondary.is_some() { 3 } else { 2 }),
+            Constraint::Length(1),
+            Constraint::Length(bar.height()),
         ])
-        .split(inner);
+        .areas(inner);
         let lines = super::layout::wrap_lines(
             self.lines.iter().cloned().map(Line::from).collect(),
-            chunks[0].width,
+            body.width,
         );
         ui.dialog_max_scroll = lines
             .len()
-            .saturating_sub(chunks[0].height as usize)
+            .saturating_sub(body.height as usize)
             .min(u16::MAX as usize) as u16;
+        let scroll = scroll.min(ui.dialog_max_scroll);
+        frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)), body);
         frame.render_widget(
-            Paragraph::new(lines).scroll((scroll.min(ui.dialog_max_scroll), 0)),
-            chunks[0],
+            Paragraph::new(super::layout::scroll_hint(
+                scroll.into(),
+                ui.dialog_max_scroll.into(),
+            )),
+            hint,
         );
         ui.list_area = None;
         ui.list_count = 0;
         ui.buttons.clear();
-        let mut actions = vec![
-            (Action::Execute, format!("[{}]", self.action)),
-            (
-                Action::Cancel,
-                if self.secondary.is_some() {
-                    "[Continue editing]".into()
-                } else {
-                    format!("[{back}]")
-                },
-            ),
-        ];
-        if let Some(label) = self.secondary {
-            actions.push((Action::Secondary, format!("[{label}]")));
-        }
-        for (row, (action, label)) in actions.into_iter().enumerate() {
-            let active = action as usize == focus;
-            let color = if active {
-                theme::WARN
-            } else {
-                theme::SELECTED_BG
-            };
-            let label = format!("{}{label}", if active { "▶ " } else { "  " });
-            let button = Rect::new(
-                chunks[1].x,
-                chunks[1].y.saturating_add(row as u16),
-                (label.len() as u16).min(chunks[1].width),
-                1,
-            )
-            .intersection(chunks[1]);
-            if button.is_empty() {
-                continue;
-            }
-            ui.buttons.push((button, action as usize));
-            frame.render_widget(
-                Paragraph::new(label).style(
-                    Style::default()
-                        .fg(theme::SELECTED_FG)
-                        .bg(color)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                button,
-            );
-        }
+        // Three-way dialogs keep the work by default and discard last.
+        let destructive = if self.secondary.is_some() {
+            Action::Secondary
+        } else {
+            Action::Execute
+        };
+        bar.render(frame, controls, ui, Some(focus), &[destructive as usize]);
     }
 }
 
@@ -261,6 +368,128 @@ mod tests {
                 assert_eq!(app.log_view.logs[0].message, "keep this entry");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::*;
+    use crossterm::event::KeyEvent;
+    use traffic_masq_protocol::PendingNetworkChange;
+
+    fn pending_app(token: &str) -> TuiApp {
+        let mut app = TuiApp {
+            screen: Screen::PendingChange,
+            ..Default::default()
+        };
+        app.confirmation.pending = Some(PendingNetworkChange {
+            token: token.into(),
+            interface: "lan0".into(),
+            rollback_timeout_seconds: 60,
+            expires_at_unix: u64::MAX,
+            phase: Default::default(),
+            last_error: None,
+            recovery_progress: None,
+        });
+        app
+    }
+
+    #[test]
+    fn repeated_enter_after_apply_cannot_confirm_the_change() {
+        let enter = Event::Key(KeyEvent::from(KeyCode::Enter));
+        let start = Instant::now();
+        let mut app = pending_app("one");
+        guard_opened(&mut app, None, start);
+        // A held key keeps repeating well past the first interval.
+        let mut now = start;
+        for _ in 0..100 {
+            assert!(premature(&mut app, &enter, now));
+            now += Duration::from_millis(33);
+        }
+        // Rollback and leaving the screen are never delayed.
+        for code in [KeyCode::Char('r'), KeyCode::Esc, KeyCode::Tab] {
+            assert!(!premature(&mut app, &Event::Key(code.into()), now));
+        }
+        now += CONFIRMATION_GUARD;
+        assert!(!premature(&mut app, &enter, now));
+    }
+
+    #[test]
+    fn guard_covers_each_new_change_and_ends_with_the_screen() {
+        let enter = Event::Key(KeyEvent::from(KeyCode::Enter));
+        let start = Instant::now();
+        let later = start + CONFIRMATION_GUARD;
+        let mut app = pending_app("one");
+        guard_opened(&mut app, None, start);
+        // Moving focus on the same screen must not restart the wait.
+        guard_opened(&mut app, Some("one"), later);
+        assert!(!premature(&mut app, &enter, later));
+        app.confirmation.pending.as_mut().unwrap().token = "two".into();
+        guard_opened(&mut app, Some("one"), later);
+        assert!(premature(&mut app, &enter, later));
+        app.screen = Screen::InterfaceList;
+        guard_opened(&mut app, Some("two"), later);
+        assert!(!premature(&mut app, &enter, later));
+    }
+}
+
+#[cfg(test)]
+mod quit_tests {
+    use super::*;
+    use crate::tui::{self, api::client::ApiClient};
+    use crossterm::event::{KeyEvent, KeyModifiers};
+
+    fn draw(app: &mut TuiApp) -> String {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|f| tui::render(f, app, false)).unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn escape_on_dashboard_asks_and_repeated_escape_stays() {
+        let client = ApiClient::new("/must-not-connect.sock");
+        let mut app = TuiApp::default();
+        draw(&mut app);
+        for open in [true, false, true] {
+            tui::handle_key(&mut app, KeyCode::Esc, &client, false).await;
+            assert_eq!(app.confirmation.quit, open);
+            assert!(!app.should_quit);
+        }
+        assert!(draw(&mut app).contains("Quit traffic-masq?"));
+        tui::handle_key(&mut app, KeyCode::Enter, &client, false).await;
+        assert!(app.should_quit);
+    }
+
+    #[tokio::test]
+    async fn ctrl_c_warns_once_about_a_draft_and_leaves_on_the_second_press() {
+        let client = ApiClient::new("/must-not-connect.sock");
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        // The open editor must not turn the quit dialog into its discard prompt.
+        let mut app = TuiApp {
+            screen: Screen::DhcpEditor,
+            ..Default::default()
+        };
+        app.router.staged = true;
+        draw(&mut app);
+        tui::handle_key_event(&mut app, ctrl_c, &client, false).await;
+        assert!(!app.should_quit);
+        assert!(draw(&mut app).contains("router draft"));
+        tui::handle_key(&mut app, KeyCode::Enter, &client, false).await;
+        assert!(
+            !app.should_quit,
+            "Cancel is focused when work would be lost"
+        );
+        assert!(!app.confirmation.quit);
+        tui::handle_key_event(&mut app, ctrl_c, &client, false).await;
+        tui::handle_key_event(&mut app, ctrl_c, &client, false).await;
+        assert!(app.should_quit);
     }
 }
 

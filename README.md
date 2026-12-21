@@ -419,7 +419,7 @@ Use arrows to select items and Tab/Shift+Tab to move focus forward/backward
 between fields, lists and actions. Enter activates the focused control; Esc
 returns to the list or leaves the editor. Ctrl+P/Ctrl+N selects the previous/next main
 tab; Left/Right also switches tabs when no field or action uses those arrows.
-Ctrl+K opens context help and the first-setup checklist. Ctrl+G opens the full operation message; Ctrl+C exits (an in-flight action finishes first). Topology shows configuration and observed routes, not a
+Ctrl+K opens context help and the first-setup checklist. Ctrl+G opens the full operation message; Ctrl+C exits (an in-flight action finishes first) and asks before leaving an unconfirmed change or an unapplied draft. Topology draws configured sharing and observed routes, not a
 connectivity test.
 
 ### Applying and confirming changes

@@ -436,7 +436,10 @@ use Up/Down to scroll it. On main lists, plan reviews, pending screens and
 confirmation dialogs, j/k also move down/up. In Settings these shortcuts work
 outside text editing; in VPN and Log they work with list/scroll focus.
 Tab/Shift+Tab moves focus forward/backward;
-Ctrl+P/Ctrl+N selects the previous/next main tab. Ctrl+C exits after any in-flight
+Ctrl+P/Ctrl+N selects the previous/next main tab. On Dashboard, Esc asks before
+quitting; press Esc again to stay. Ctrl+C also asks first if a change is waiting
+for confirmation or an unapplied draft would be lost, and a second Ctrl+C always
+quits. Otherwise Ctrl+C exits after any in-flight
 action completes. Finish a form or leave it with Esc before changing
 tabs. Long Wi-Fi lists scroll with the selection; deleting a profile requires
 an explicit confirmation naming the profile. Enter activates the selected dialog
@@ -445,7 +448,9 @@ wheel scrolls long confirmation details while the action buttons stay visible. B
 mouse clicks. In text fields, typing edits the value and Left/Right moves the
 cursor. Review pages use Up/Down, PgUp/PgDn, Home/End and the wheel to scroll.
 
-The interface editor keeps IPv4, router participation, configuration ownership
+The interface editor starts with configuration ownership because it unlocks the
+address fields. **Ctrl+S** opens the review from any field, and **Remove IPv4
+address** can be undone by activating it again. It keeps IPv4, router participation, ownership
 and **Generate MAC automatically** in the main view. Automatic generation is
 initially checked for new interfaces; existing saved policies are preserved.
 Uncheck it and open **Advanced** to enter a fixed MAC or generate a fixed address
@@ -478,8 +483,13 @@ Live interface, router, Wi-Fi client and AP edits follow
 **Editing → Review changes → Apply temporarily → Confirm changes**. Review shows
 what will change while the network is still unchanged. After applying, verify
 connectivity, then choose **Confirm changes** or **Roll back now**. Without
-confirmation, the countdown schedules daemon rollback. Rollback failures retain
-recovery details. Ctrl+G opens the full operation result.
+confirmation, the countdown schedules daemon rollback. Enter is ignored for a moment
+after the confirmation screen opens, so a double press cannot save the change. The
+header shows the countdown on every tab. If the client loses contact with the daemon,
+it shows **no contact, unconfirmed** instead of a countdown it cannot verify. When an unconfirmed change disappears, the footer says
+whether it was withdrawn without being saved. If the saved settings changed in the
+meantime, the outcome is reported as unknown. Rollback failures appear in the header
+and retain recovery details. Ctrl+G opens the full operation result.
 
 On Dashboard, press **p** to open pending transactions. Select a row with the
 arrows and Enter, or click it, to open its actions. If interface rollback failed,
@@ -537,10 +547,16 @@ its section labels:
   Press **Enter** on an empty list to add the first connection. Use **a** to
   add another, **↑/↓** to select a row and **v** to review the router draft.
   Tab switches to actions and Left/Right selects an action.
-- **Topology** shows configured connections and observed default routes. This is
+- **Topology** draws each exit with the local networks that share through it.
+  Boxes show the link state, address, gateway, DHCP server, Wi-Fi name and current
+  traffic. Connections are labelled **NAT**, **no NAT**,
+  **down** or **draft** (not applied yet). Below them are
+  local networks without sharing, the uplink and VPN path, and port forwards. The
+  `┄ Internet` mark means an exit has a default route, not that access works. This is
   a configuration overview, not a verified packet path.
 - **Port forwarding** maps incoming IPv4 TCP/UDP ports to another host, with
-  optional external IPv4 and source subnet restrictions.
+  optional external IPv4 and source subnet restrictions. Choose interfaces with
+  **←/→**; press **v** in the list to review the router draft.
 
 In the sharing editor, choose **Traffic from**, **Internet through** and
 **Masquerade**. **Advanced** reveals the optional IPv4 **Source subnet**; leaving
@@ -663,7 +679,9 @@ including an unmanaged child or deleted settings, take precedence over this defa
 The Log tab still contains the local session log. **2** opens the authenticated
 daemon log viewer, **1/Esc** returns. **/** edits a case-insensitive substring
 filter (including subsystem names); Enter finishes editing. **l** cycles an exact
-severity filter. **r** refreshes the snapshot. Up/PgUp/Home pauses automatic
+severity filter. The view hides fields that are the same on every line of one daemon process
+(build, PID and run ID); search and export still use complete lines.
+**r** refreshes the snapshot. Up/PgUp/Home pauses automatic
 refresh so the displayed history stays stable; End resumes following. The viewer
 marks stale snapshots and limited history explicitly. **e** exports the filtered
 snapshot, source filenames, destination and observation status to a local file
@@ -816,7 +834,8 @@ Press `r` in the browser to refresh or `p` to import a local file by path.
 Existing profiles must be removed before importing a replacement from this
 browser; active or router-referenced profiles cannot be removed.
 
-Profile names are plain basenames ending in `.conf` (for example `office.conf`). The parser reads `[Interface]` fields `PrivateKey`, `ListenPort`,
+Profile names are plain basenames ending in `.conf` (for example `office.conf`). For a local
+file the TUI adds `.conf` when it is missing and uses the file's name if you leave the name empty. The parser reads `[Interface]` fields `PrivateKey`, `ListenPort`,
 `Address`, `DNS`, `MTU`, and `[Peer]` fields `PublicKey`, `AllowedIPs`, `Endpoint`,
 `PersistentKeepalive`, `PresharedKey`. An Interface `Address`, a private key and at least one peer with
 a public key are required. Keys must decode to 32 bytes.
@@ -1032,7 +1051,7 @@ open the local setup guide. Select an interface and press **i** to inspect
 it or **d** to open its DHCP server settings in the list. Direct mode
 only supports inspection of local interfaces.
 
-The dashboard's **Interfaces stat** panel shows link activity and
+The dashboard's **Interfaces** panel shows link activity and
 `traffic-masq:on/off/?` (managed, unmanaged, or ownership unavailable).
 Press **2** for aggregate statistics, then **Down/Up** to browse individual
 interfaces; **Home** returns to the aggregate view. The **DHCP Client** section

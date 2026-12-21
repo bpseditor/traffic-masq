@@ -1,4 +1,4 @@
-use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
@@ -7,11 +7,78 @@ use unicode_width::UnicodeWidthStr;
 mod actions;
 pub(crate) use actions::ActionBar;
 
+/// The one look of a focused row, in lists, menus and forms alike. Solid
+/// `SELECTED_BG` is reserved for tabs, buttons and the text cursor.
 pub(crate) fn selected_row() -> Style {
     Style::default()
         .fg(theme::TEXT)
-        .bg(ratatui::style::Color::Rgb(25, 49, 66))
+        .bg(theme::FOCUS_BG)
         .add_modifier(Modifier::BOLD)
+}
+
+/// Paint whole rows as focused. Colours set by the caller, such as a validation
+/// error or the text cursor, stay visible.
+pub(crate) fn focus_rows(lines: Vec<Line<'static>>, width: u16) -> Vec<Line<'static>> {
+    lines
+        .into_iter()
+        .map(|mut line| {
+            let rest = usize::from(width).saturating_sub(line.width());
+            line.spans.push(Span::raw(" ".repeat(rest)));
+            line.style = selected_row().patch(line.style);
+            line
+        })
+        .collect()
+}
+
+/// Focus the rows that carry the `▶` marker.
+pub(crate) fn highlight_focus(lines: Vec<Line<'static>>, width: u16) -> Vec<Line<'static>> {
+    lines
+        .into_iter()
+        .flat_map(|line| {
+            let focused = line
+                .spans
+                .first()
+                .is_some_and(|span| span.content.starts_with('▶'));
+            if focused {
+                focus_rows(vec![line], width)
+            } else {
+                vec![line]
+            }
+        })
+        .collect()
+}
+
+/// Where saved daemon settings come from, and whether they are in use yet.
+pub(crate) fn saved_state(override_active: bool, restart_required: bool) -> Line<'static> {
+    let source = if override_active {
+        "Saved here"
+    } else {
+        "From the configuration file"
+    };
+    if restart_required {
+        Line::styled(
+            format!("{source} · restart traffic-masqd to apply"),
+            Style::default().fg(theme::WARN),
+        )
+    } else {
+        Line::styled(
+            format!("{source} · in use"),
+            Style::default().fg(theme::MUTED),
+        )
+    }
+}
+
+/// Tell that a scrolled area has more rows, in the same words everywhere.
+pub(crate) fn scroll_hint(offset: usize, max_offset: usize) -> Line<'static> {
+    Line::styled(
+        match (offset > 0, offset < max_offset) {
+            (false, false) => "",
+            (false, true) => "↓ more below",
+            (true, false) => "↑ more above",
+            (true, true) => "↑↓ more above and below",
+        },
+        Style::default().fg(theme::ACCENT),
+    )
 }
 
 use super::theme;
@@ -188,14 +255,48 @@ pub(crate) fn render_header(
         );
         app.ui.setup_button = Some(rect);
     }
+    if let Some((label, color)) = super::pending_outcome::header_label(app) {
+        let end = app
+            .ui
+            .setup_button
+            .map_or(area.right().saturating_sub(2), |rect| rect.x);
+        let width = (label.width() as u16).min(end.saturating_sub(area.x + 2));
+        frame.render_widget(
+            Paragraph::new(label).style(
+                Style::default()
+                    .fg(theme::SELECTED_FG)
+                    .bg(color)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Rect::new(end - width, area.y, width, 1),
+        );
+    }
     let sections = active_sections(app.show_dhcp_client);
-    let segments = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints(vec![
-            Constraint::Ratio(1, sections.len() as u32);
-            sections.len()
-        ])
-        .split(inner);
+    let short = |section: &Section| match section {
+        Section::Dashboard => "Dash",
+        Section::Interfaces => "Ifaces",
+        Section::Dhcp => "DHCP-S",
+        Section::DhcpClient => "DHCP-C",
+        Section::Router => "Route",
+        Section::Vpn => "VPN",
+        Section::Wifi => "Wi-Fi",
+        Section::Settings => "Settings",
+        Section::Log => "Log",
+    };
+    // Full names for all tabs or for none, with equal gaps between them.
+    let count = sections.len();
+    let total = |labels: &[&str]| labels.iter().map(|label| label.width()).sum::<usize>();
+    let mut labels: Vec<&str> = sections.iter().map(|section| section.title()).collect();
+    if total(&labels) + 2 * count > usize::from(inner.width) {
+        labels = sections.iter().map(short).collect();
+    }
+    let segments = Layout::horizontal(
+        labels
+            .iter()
+            .map(|label| Constraint::Length(label.width() as u16 + 2)),
+    )
+    .flex(ratatui::layout::Flex::SpaceBetween)
+    .split(inner);
     app.ui.tabs = segments
         .iter()
         .copied()
@@ -216,23 +317,7 @@ pub(crate) fn render_header(
         } else {
             Style::default().fg(theme::MUTED)
         };
-        let full = section.title();
-        let short = match section {
-            Section::Dashboard => "Dash",
-            Section::Interfaces => "Ifaces",
-            Section::Dhcp => "DHCP-S",
-            Section::DhcpClient => "DHCP-C",
-            Section::Router => "Route",
-            Section::Vpn => "VPN",
-            Section::Wifi => "Wi-Fi",
-            Section::Settings => "Settings",
-            Section::Log => "Log",
-        };
-        let label = if segments[index].width as usize >= full.width() + 2 {
-            format!(" {full} ")
-        } else {
-            short.to_string()
-        };
+        let label = labels[index];
         frame.render_widget(
             Paragraph::new(label)
                 .style(style)
@@ -286,12 +371,7 @@ pub(crate) fn render_footer(frame: &mut ratatui::Frame<'_>, area: Rect, app: &Tu
     }
 
     let message_line = if let Some(text) = app.message.as_deref() {
-        let color = app
-            .log_view
-            .logs
-            .back()
-            .map(|entry| entry.level.color())
-            .unwrap_or(theme::WARN);
+        let color = app.message_level.color();
         Line::styled(text, Style::default().fg(color))
     } else if let Some(text) = app.dashboard.error.as_deref() {
         Line::styled(text, Style::default().fg(theme::WARN))
@@ -300,8 +380,9 @@ pub(crate) fn render_footer(frame: &mut ratatui::Frame<'_>, area: Rect, app: &Tu
     };
 
     frame.render_widget(
-        Paragraph::new(vec![Line::from(spans), message_line])
-            .block(panel("^G:msg ^K:help ^P/^N:tabs Tab:focus ^C:quit")),
+        Paragraph::new(vec![Line::from(spans), message_line]).block(panel(
+            "Ctrl+K help · Ctrl+G message · Ctrl+P/N tabs · Ctrl+C quit",
+        )),
         area,
     );
 }
@@ -313,7 +394,7 @@ pub(crate) fn help_pairs(app: &TuiApp) -> Vec<(&'static str, &'static str)> {
             2 => dialog.secondary.unwrap_or("cancel"),
             _ => "cancel",
         };
-        if super::confirmation::discard_key(app.screen, &dialog).is_some() {
+        if super::confirmation::discard_key(app, &dialog).is_some() {
             return vec![
                 ("Esc/D", "discard edits"),
                 ("C", "keep editing"),
@@ -368,6 +449,15 @@ pub(crate) fn help_pairs(app: &TuiApp) -> Vec<(&'static str, &'static str)> {
             ("a", "add"),
             ("v", "review"),
             ("↑/↓", "connection"),
+            ("Tab", "focus"),
+            ("Enter", "activate"),
+            ("Esc", "back"),
+        ]
+    } else if app.screen == Screen::Router && app.router.pane == super::router::RouterPane::Ports {
+        vec![
+            ("a", "add"),
+            ("v", "review"),
+            ("↑/↓", "rule"),
             ("Tab", "focus"),
             ("Enter", "activate"),
             ("Esc", "back"),
@@ -442,7 +532,14 @@ pub(crate) fn screen_help_pairs(screen: Screen) -> Vec<(&'static str, &'static s
             ("Enter", "activate"),
             ("Esc", "back"),
         ],
-        Screen::WifiEditor | Screen::WifiProfileEditor | Screen::WifiConnectPrompt => vec![
+        Screen::WifiConnectPrompt => vec![
+            ("↑/↓", "move"),
+            ("Enter", "select"),
+            ("Ctrl+O", "review"),
+            ("type", "edit value"),
+            ("Esc", "back"),
+        ],
+        Screen::WifiEditor | Screen::WifiProfileEditor => vec![
             ("↑/↓", "move"),
             ("Enter", "activate"),
             ("type", "edit value"),
@@ -516,9 +613,15 @@ pub(crate) fn screen_help_pairs(screen: Screen) -> Vec<(&'static str, &'static s
             ("Del", "delete"),
             ("Esc", "back"),
         ],
+        Screen::InterfaceEditor => vec![
+            ("↑/↓", "move"),
+            ("Enter", "activate"),
+            ("Ctrl+S", "review"),
+            ("type", "edit value"),
+            ("Esc", "back"),
+        ],
         Screen::Access
         | Screen::DnsDefaults
-        | Screen::InterfaceEditor
         | Screen::DhcpEditor
         | Screen::DhcpClientEditor
         | Screen::RouteEditor
@@ -576,8 +679,15 @@ pub(crate) fn screen_help_pairs(screen: Screen) -> Vec<(&'static str, &'static s
             ("Enter", "next/activate"),
             ("Esc", "cancel"),
         ],
-        Screen::PendingChange => vec![("Enter", "activate"), ("Esc", "back")],
+        Screen::PendingChange => vec![
+            ("Tab", "choose"),
+            ("Enter", "activate"),
+            ("r", "roll back"),
+            ("Esc", "back"),
+        ],
         Screen::RouterPending => vec![
+            ("Tab", "choose"),
+            ("r", "roll back"),
             ("↑/↓", "details"),
             ("PgUp/Dn", "page"),
             ("Enter", "activate"),
@@ -612,6 +722,28 @@ pub(crate) struct ChangeReviewState<'a> {
     pub(crate) max_scroll: &'a mut usize,
 }
 
+/// Actions of an applied change that waits for its confirmation.
+pub(crate) fn render_confirmation_actions(
+    frame: &mut ratatui::Frame<'_>,
+    area: Rect,
+    ui: &mut UiLayout,
+    focus: usize,
+) {
+    let bar = ActionBar::new(area.width, ["Confirm changes", "Roll back now"]).inline();
+    let [controls, _, hint] = Layout::vertical([
+        Constraint::Length(bar.height()),
+        Constraint::Length(1),
+        Constraint::Min(0),
+    ])
+    .areas(area);
+    bar.render(frame, controls, ui, Some(focus), &[1]);
+    frame.render_widget(
+        Paragraph::new("Check the connection first. Esc leaves the timer running.")
+            .style(Style::default().fg(theme::MUTED)),
+        hint,
+    );
+}
+
 /// Shared review presentation. Enter applies only after opening this separate step.
 pub(crate) fn render_change_review(
     frame: &mut ratatui::Frame<'_>,
@@ -632,28 +764,90 @@ pub(crate) fn render_change_review(
     } else {
         "Network unchanged. Apply temporarily, then confirm connectivity. Without confirmation, rollback is scheduled."
     }.into());
-    let block = panel(&format!("{title} · PgUp/PgDn: details"));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let chunks = Layout::vertical([Constraint::Min(0), Constraint::Length(2)]).split(inner);
-    let lines = wrap_lines(lines.into_iter().map(Line::from).collect(), chunks[0].width);
-    *max_scroll = lines.len().saturating_sub(chunks[0].height as usize);
-    *scroll = (*scroll).min(*max_scroll);
-    frame.render_widget(
-        Paragraph::new(lines).scroll(((*scroll).min(u16::MAX as usize) as u16, 0)),
-        chunks[0],
-    );
+    let last = lines.len() - 1;
+    let lines = lines
+        .into_iter()
+        .enumerate()
+        .map(|(index, line)| {
+            if index == last {
+                Line::styled(line, Style::default().fg(theme::WARN))
+            } else {
+                Line::from(line)
+            }
+        })
+        .collect();
     let apply = if offline {
         "Save for device return"
     } else {
         "Apply temporarily"
     };
-    ActionBar::new(chunks[1].width, [apply, "Back to editing"]).render(
+    render_review(
         frame,
-        chunks[1],
+        area,
         ui,
-        Some(usize::from(cancel_selected)),
-        &[],
+        title,
+        lines,
+        apply,
+        |_, _| Some(usize::from(cancel_selected)),
+        (scroll, max_scroll),
+    );
+}
+
+/// Plan above, actions pinned below. `selected` picks the focused action from
+/// the scroll offset and its maximum.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_review(
+    frame: &mut ratatui::Frame<'_>,
+    area: Rect,
+    ui: &mut UiLayout,
+    title: &str,
+    lines: Vec<Line<'static>>,
+    apply: &str,
+    selected: impl FnOnce(usize, usize) -> Option<usize>,
+    (scroll, max_scroll): (&mut usize, &mut usize),
+) {
+    let block = panel(title);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let bar = ActionBar::new(inner.width, [apply, "Back to editing"]);
+    let [body, hint, controls] = Layout::vertical([
+        Constraint::Min(0),
+        Constraint::Length(1),
+        Constraint::Length(bar.height()),
+    ])
+    .areas(inner);
+    let lines = wrap_lines(lines, body.width);
+    *max_scroll = lines.len().saturating_sub(usize::from(body.height.max(1)));
+    *scroll = (*scroll).min(*max_scroll);
+    frame.render_widget(
+        Paragraph::new(lines).scroll(((*scroll).min(u16::MAX as usize) as u16, 0)),
+        body,
+    );
+    frame.render_widget(Paragraph::new(scroll_hint(*scroll, *max_scroll)), hint);
+    let selected = selected(*scroll, *max_scroll);
+    bar.render(frame, controls, ui, selected, &[]);
+}
+
+/// The plans of interface and router changes. Apply is focused only at the end,
+/// because Enter is refused before the whole plan was shown.
+pub(crate) fn render_plan_review(
+    frame: &mut ratatui::Frame<'_>,
+    area: Rect,
+    ui: &mut UiLayout,
+    title: &str,
+    lines: Vec<Line<'static>>,
+    apply: &str,
+    scroll: (&mut usize, &mut usize),
+) {
+    render_review(
+        frame,
+        area,
+        ui,
+        title,
+        lines,
+        apply,
+        |offset, max| (offset >= max).then_some(0),
+        scroll,
     );
 }
 
@@ -667,6 +861,24 @@ pub(crate) fn wrap_lines(lines: Vec<Line<'static>>, width: u16) -> Vec<Line<'sta
                 .map(move |text| Line::styled(text, style))
         })
         .collect()
+}
+
+/// Wrap explanatory text but keep fields intact: their caret and focus marker
+/// depend on the original spans.
+pub(crate) fn wrap_notes(line: Line<'static>, width: u16) -> Vec<Line<'static>> {
+    if line.spans.len() == 1 && line.width() > usize::from(width) {
+        // Keep the indent of a note on its continuation lines.
+        let text = line.to_string();
+        let body = text.trim_start();
+        let indent = " ".repeat(text.len() - body.len());
+        let rest = width.saturating_sub(indent.len() as u16).max(1);
+        wrap_lines(vec![Line::styled(body.to_owned(), line.style)], rest)
+            .into_iter()
+            .map(|part| Line::styled(format!("{indent}{part}"), part.style))
+            .collect()
+    } else {
+        vec![line]
+    }
 }
 
 pub(crate) fn scroll_change_review(

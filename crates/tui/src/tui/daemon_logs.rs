@@ -83,6 +83,34 @@ impl View {
     }
 }
 
+/// Constant for one daemon process. The view hides them; search and export
+/// still use the complete line.
+const PROCESS_FIELDS: [&str; 5] = [
+    "build_version=",
+    "build_revision=",
+    "build_dirty=",
+    "daemon_pid=",
+    "run_id=",
+];
+
+fn display_line(line: &str) -> String {
+    let mut words = line
+        .split(' ')
+        .filter(|word| !PROCESS_FIELDS.iter().any(|field| word.starts_with(field)));
+    let time = words.next().unwrap_or_default();
+    // Seconds are enough to read; the date stays for logs that span midnight.
+    let time = match time.split_once('.') {
+        Some((seconds, fraction)) if fraction.ends_with('Z') && seconds.contains('T') => {
+            format!("{seconds}Z")
+        }
+        _ => time.to_owned(),
+    };
+    std::iter::once(time.as_str())
+        .chain(words)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 pub(crate) async fn open(app: &mut TuiApp, client: &ApiClient) {
     app.screen = Screen::DaemonLogs;
     app.log_view.daemon_logs.follow = true;
@@ -106,12 +134,12 @@ pub(crate) async fn tick(app: &mut TuiApp, client: &ApiClient) {
 }
 pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiApp) {
     let view = &mut app.log_view.daemon_logs;
-    let block = panel("Daemon logs | Esc/1: session log");
+    let block = panel("Log · Daemon");
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let style = Style::default().fg(theme::ACCENT);
     let mut filter = vec![Span::raw(format!(
-        "Level: {} | Search: ",
+        "Level: {} · Search: ",
         view.level.label()
     ))];
     filter.extend(input::render_value_with_cursor(
@@ -129,11 +157,18 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
     };
     let header = vec![
         Line::from(filter),
-        Line::styled(summary, Style::default().fg(theme::WARN)),
+        Line::styled(
+            summary,
+            Style::default().fg(if view.error.is_some() {
+                theme::WARN
+            } else {
+                theme::MUTED
+            }),
+        ),
         Line::from(if view.follow {
-            "Following | ↑/PgUp: pause | End: follow | /: search | l: level | e: export"
+            "Following new entries"
         } else {
-            "Paused | r: refresh | End: follow | /: search | l: level | e: export"
+            "Paused. Press End to follow new entries"
         }),
     ];
     frame.render_widget(
@@ -149,7 +184,7 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
     let lines = view
         .lines()
         .iter()
-        .flat_map(|line| super::logs::wrap_log_message(line, body.width as usize))
+        .flat_map(|line| super::logs::wrap_log_message(&display_line(line), body.width as usize))
         .map(Line::from)
         .collect::<Vec<_>>();
     view.max_scroll = lines.len().saturating_sub(body.height as usize);
@@ -248,6 +283,14 @@ fn export(contents: &str) -> std::io::Result<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn view_hides_process_fields_and_keeps_the_event() {
+        assert_eq!(
+            display_line("2026-12-19T13:44:12.772008Z  INFO a::b: build_version=0.1.0 build_revision=unknown build_dirty=unknown daemon_pid=58 run_id=9f18 operation_id=0d6c DHCP lease installed interface=wlan1"),
+            "2026-12-19T13:44:12Z  INFO a::b: operation_id=0d6c DHCP lease installed interface=wlan1"
+        );
+        assert_eq!(display_line("WARN saved 1.5Z"), "WARN saved 1.5Z");
+    }
     #[test]
     fn severity_and_search_filter_snapshot_and_export_is_private() {
         let view = View {

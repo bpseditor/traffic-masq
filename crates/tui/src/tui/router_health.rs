@@ -50,7 +50,7 @@ async fn refresh(app: &mut TuiApp, client: &ApiClient) {
 fn error_message(response: anyhow::Result<Response>) -> String {
     match response {
         Ok(Response::Error { message }) => message,
-        Ok(Response::RouterProvisioningError { detail }) => format!("{detail:?}"),
+        Ok(Response::RouterProvisioningError { detail }) => detail.to_string(),
         Ok(_) => "Unexpected router health response".into(),
         Err(error) => error.to_string(),
     }
@@ -102,12 +102,10 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
         .map(|config| super::interface_status::router_lines(app, &[config]))
         .unwrap_or_default();
     let view = &mut app.router_ui.router_health;
-    let block = panel("Router health | saved configuration");
+    let block = panel("Route · Health");
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let mut lines = vec![Line::from(
-        "r: refresh | f: repair | Esc: back | arrows/PgUp/PgDn: scroll",
-    )];
+    let mut lines = Vec::new();
     if let Some(error) = &view.error {
         lines.push(Line::styled(
             format!("STALE / unavailable: {error}"),
@@ -122,15 +120,25 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
     }
     if let Some(status) = &view.status {
         lines.push(Line::from(format!(
-            "Stage: {:?} | enabled: {} | ready: {}",
-            status.stage, status.enabled, status.ready
+            "Stage: {} · enabled: {} · ready: {}",
+            match status.stage {
+                ProvisioningStage::Unconfigured => "not configured",
+                ProvisioningStage::Inactive => "inactive",
+                ProvisioningStage::AwaitingConfirmation => "awaiting confirmation",
+                ProvisioningStage::Degraded => "degraded",
+                ProvisioningStage::Ready => "ready",
+                ProvisioningStage::RollbackFailed => "rollback failed",
+            },
+            if status.enabled { "yes" } else { "no" },
+            if status.ready { "yes" } else { "no" }
         )));
         lines.push(Line::from(format!(
-            "Transaction coordinator: {:?}",
-            status.coordinator
+            "Pending change: {}",
+            super::pending_transactions::status_label(status.coordinator)
         )));
-        lines.push(Line::from(
+        lines.push(Line::styled(
             "Checks below report blockers for saved state; clear does not verify Internet access.",
+            Style::default().fg(theme::MUTED),
         ));
         let health = &status.readiness;
         for (name, reason) in [
@@ -149,7 +157,7 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
             health
                 .uplink_dhcp
                 .as_ref()
-                .map(|reason| format!("{reason:?}"))
+                .map(|reason| reason.to_string())
                 .unwrap_or_else(|| "no blocker reported".into())
         )));
         for failure in &status.failures {
@@ -159,7 +167,7 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
             ));
         }
         if !view.can_repair(app.router.staged) {
-            lines.push(Line::from("Repair requires fresh degraded status, enabled routing, no draft and an idle coordinator."));
+            lines.push(Line::styled("Repair requires fresh degraded status, enabled routing, no draft and an idle coordinator.", Style::default().fg(theme::MUTED)));
             if status.coordinator != CoordinatorStatus::Idle {
                 lines.push(Line::from(
                     "Return to Route to resolve the pending transaction or recovery first.",

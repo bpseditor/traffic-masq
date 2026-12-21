@@ -61,7 +61,7 @@ pub(super) async fn open_profiles(
             app.screen = Screen::WifiProfiles;
         }
         Ok(Response::WifiClientProfileError { detail }) => {
-            app.push_message(LogLevel::Error, format!("{detail:?}"))
+            app.push_message(LogLevel::Error, detail.to_string())
         }
         Ok(response) => report_unexpected(app, response),
         Err(error) => app.push_message(LogLevel::Error, error.to_string()),
@@ -84,7 +84,10 @@ pub(crate) fn render_wifi_profiles(frame: &mut ratatui::Frame<'_>, area: Rect, a
         }
         return;
     }
-    let area = crate::tui::interface_status::render_context(frame, area, app, &view.interface);
+    let block = panel(&view.title());
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let area = crate::tui::interface_status::render_context(frame, inner, app, &view.interface);
     match view.mode {
         WifiProfilesMode::Menu => render_profiles_menu(frame, area, &mut app.ui, view),
         WifiProfilesMode::Management | WifiProfilesMode::Connect => {
@@ -94,22 +97,27 @@ pub(crate) fn render_wifi_profiles(frame: &mut ratatui::Frame<'_>, area: Rect, a
     }
 }
 
+impl WifiProfilesView {
+    fn title(&self) -> String {
+        let profile = self
+            .profiles
+            .get(self.selected_profile)
+            .map(|profile| profile.id.as_str());
+        match (self.mode, profile) {
+            (WifiProfilesMode::ProfileActions, Some(id)) => format!("Wi-Fi · Client profile {id}"),
+            (WifiProfilesMode::Connect, _) => "Wi-Fi · Connect saved profile".into(),
+            _ => "Wi-Fi · Saved client profiles".into(),
+        }
+    }
+}
+
 fn render_profiles_menu(
     frame: &mut ratatui::Frame<'_>,
     area: Rect,
     ui: &mut UiLayout,
     view: &WifiProfilesView,
 ) {
-    let block = panel(&format!(
-        "Saved profiles — {}",
-        if view.interface.is_empty() {
-            "library"
-        } else {
-            &view.interface
-        }
-    ));
-    let inner = block.inner(area);
-
+    let inner = area;
     ui.list_area = Some(inner);
     ui.list_count = WifiProfilesMenuAction::ALL.len();
     ui.list_row_height = 1;
@@ -127,7 +135,7 @@ fn render_profiles_menu(
         let is_selected = view.selected == idx;
         lines.push(Line::styled(
             format!(
-                "{}{:<16} {}",
+                "{}{:<28} {}",
                 if is_selected { "▶ " } else { "  " },
                 action.label(),
                 action.description(&count_desc)
@@ -136,13 +144,10 @@ fn render_profiles_menu(
         ));
     }
 
-    lines.push(Line::from(""));
-    lines.push(Line::styled(
-        "  ↑/↓: navigate │ Enter: select │ Esc: back",
-        Style::default().fg(theme::MUTED),
-    ));
-
-    frame.render_widget(Paragraph::new(lines).block(block), area);
+    frame.render_widget(
+        Paragraph::new(crate::tui::layout::highlight_focus(lines, inner.width)),
+        inner,
+    );
 }
 
 fn render_profiles_management(
@@ -151,18 +156,7 @@ fn render_profiles_management(
     ui: &mut UiLayout,
     view: &WifiProfilesView,
 ) {
-    let target = view
-        .profiles
-        .get(view.selected_profile)
-        .map_or("none", |p| p.id.as_str());
-    let title = if view.mode == WifiProfilesMode::Connect {
-        format!("Connect saved profile — Enter: IPv4 policy ({target})")
-    } else {
-        format!("Saved profiles — Management (selected: {target})")
-    };
-    let block = panel(&title);
-    let inner = block.inner(area);
-
+    let inner = area;
     if view.profiles.is_empty() {
         ui.list_area = Some(inner);
         ui.list_count = 0;
@@ -180,7 +174,10 @@ fn render_profiles_management(
                 Style::default().fg(theme::ACCENT),
             ),
         ];
-        frame.render_widget(Paragraph::new(lines).block(block), area);
+        frame.render_widget(
+            Paragraph::new(crate::tui::layout::highlight_focus(lines, inner.width)),
+            inner,
+        );
         return;
     }
 
@@ -219,8 +216,11 @@ fn render_profiles_management(
         .collect::<Vec<_>>();
 
     frame.render_widget(
-        Paragraph::new(lines.into_iter().skip(offset).collect::<Vec<_>>()).block(block),
-        area,
+        Paragraph::new(crate::tui::layout::highlight_focus(
+            lines.into_iter().skip(offset).collect(),
+            inner.width,
+        )),
+        inner,
     );
 }
 
@@ -230,13 +230,7 @@ fn render_profile_actions(
     ui: &mut UiLayout,
     view: &WifiProfilesView,
 ) {
-    let target = view
-        .profiles
-        .get(view.selected_profile)
-        .map_or("none", |p| p.id.as_str());
-    let title = format!("Profile management — target: {target}");
-    let block = panel(&title);
-    let inner = block.inner(area);
+    let inner = area;
 
     let has_header = view.profiles.get(view.selected_profile).is_some();
     let header_lines = if has_header { 2 } else { 0 };
@@ -294,7 +288,10 @@ fn render_profile_actions(
         Style::default().fg(theme::MUTED),
     ));
 
-    frame.render_widget(Paragraph::new(lines).block(block), area);
+    frame.render_widget(
+        Paragraph::new(crate::tui::layout::highlight_focus(lines, inner.width)),
+        inner,
+    );
 }
 
 pub(crate) async fn handle_wifi_profiles_key(app: &mut TuiApp, key: KeyCode, client: &ApiClient) {
@@ -591,10 +588,10 @@ async fn profile_request(
             open_profiles(app, client, interface, WifiProfilesMode::Management).await;
         }
         Ok(Response::WifiClientProfileError { detail }) => {
-            app.push_message(LogLevel::Error, format!("{detail:?}"))
+            app.push_message(LogLevel::Error, detail.to_string())
         }
         Ok(Response::WifiClientError { detail }) => {
-            app.push_message(LogLevel::Error, format!("{detail:?}"))
+            app.push_message(LogLevel::Error, detail.to_string())
         }
         Ok(response) => report_unexpected(app, response),
         Err(error) => app.push_message(LogLevel::Error, error.to_string()),

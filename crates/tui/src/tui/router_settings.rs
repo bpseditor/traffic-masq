@@ -48,6 +48,13 @@ const FIELDS: [Field; 12] = [
     Field::Cancel,
 ];
 
+fn mode_label(mode: UplinkMode) -> &'static str {
+    match mode {
+        UplinkMode::External => "external",
+        UplinkMode::Dhcp => "DHCP",
+    }
+}
+
 pub(crate) struct Editor {
     config: RouterConfigView,
     original: RouterConfigView,
@@ -141,7 +148,7 @@ impl Editor {
     fn label(&self, field: Field) -> String {
         match field {
             Field::Uplink => "Physical uplink (blank = none): ".into(),
-            Field::Mode => format!("Uplink addressing: {:?}", self.mode),
+            Field::Mode => format!("Uplink addressing: {}", mode_label(self.mode)),
             Field::Profile => format!(
                 "Profile to add: {}",
                 self.profiles
@@ -168,8 +175,8 @@ impl Editor {
             Field::Later => "Move selected hop toward LAN".into(),
             Field::Remove => "Remove selected hop".into(),
             Field::DefaultRoute => format!(
-                "Permit default-route changes: {}",
-                self.config.allow_default_route_change
+                "Allow default route change: {}",
+                on_off(self.config.allow_default_route_change)
             ),
             Field::HostTraffic => format!(
                 "[{}] Route router's own traffic through VPN (kill switch, IPv6 blocked)",
@@ -179,8 +186,8 @@ impl Editor {
                     " "
                 }
             ),
-            Field::Review => "Stage settings and review complete router plan".into(),
-            Field::Cancel => "Cancel editor (keep previous router draft)".into(),
+            Field::Review => "Review changes".into(),
+            Field::Cancel => "Cancel".into(),
         }
     }
 }
@@ -249,15 +256,30 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
     let Some(e) = &mut app.router_ui.router_settings else {
         return;
     };
-    let block = panel("Router uplink and VPN chain");
+    let block = panel("Route · Uplink and VPN chain");
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let note = "Sharing requires explicit rules in Internet sharing; uplink and VPN add no rules.";
+    let bar = super::layout::ActionBar::mapped(
+        inner.width,
+        FIELDS
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, field)| match field {
+                Field::Review => Some((slot, "Review changes")),
+                Field::Cancel => Some((slot, "Cancel")),
+                _ => None,
+            }),
+    );
+    let [inner, controls] = bar.split(inner);
+    let note = "Uplink and VPN add no sharing rules. Set them in Internet sharing.";
     let heading = vec![
         Line::from(uplink_status.unwrap_or_else(|| "Physical uplink: none".into())),
-        Line::styled(note, Style::default().fg(theme::WARN)),
-        Line::from("Chain order: physical uplink -> hop 1 -> ... -> last hop -> LAN."),
-        Line::from("Enter cycles choices; Left/Right selects profile/hop. Esc cancels editor."),
+        Line::styled(note, Style::default().fg(theme::MUTED)),
+        Line::styled(
+            "Chain order: physical uplink → hop 1 → … → last hop → LAN.",
+            Style::default().fg(theme::MUTED),
+        ),
+        Line::from(""),
     ];
     frame.render_widget(
         Paragraph::new(heading),
@@ -271,14 +293,22 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
     );
     let visible = body.height.max(1) as usize;
     let selected = FIELDS.iter().position(|f| *f == e.field).unwrap_or(0);
+    let selected = selected.min(FIELDS.len() - 3);
     e.scroll = e.scroll.min(selected);
     if selected >= e.scroll + visible {
         e.scroll = selected + 1 - visible;
     }
     let mut lines = Vec::new();
-    for (slot, field) in FIELDS.iter().enumerate().skip(e.scroll).take(visible) {
+    let rows = FIELDS.len() - 2;
+    e.scroll = e.scroll.min(rows.saturating_sub(visible));
+    for (slot, field) in FIELDS[..rows]
+        .iter()
+        .enumerate()
+        .skip(e.scroll)
+        .take(visible)
+    {
         let active = e.field == *field;
-        let style = Style::default().fg(if active { theme::ACCENT } else { theme::TEXT });
+        let style = Style::default();
         let mut spans = vec![Span::styled(
             format!("{} {}", if active { "▶" } else { " " }, e.label(*field)),
             style,
@@ -294,7 +324,10 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
         ));
         lines.push(Line::from(spans));
     }
+    let lines = super::layout::highlight_focus(lines, body.width);
     frame.render_widget(Paragraph::new(lines), body);
+    let selected = FIELDS.iter().position(|field| *field == e.field);
+    bar.render(frame, controls, &mut app.ui, selected, &[]);
 }
 pub(crate) async fn handle_key(app: &mut TuiApp, key: KeyCode, client: &ApiClient) {
     let Some(e) = &mut app.router_ui.router_settings else {
@@ -403,7 +436,7 @@ pub(crate) fn plan_lines(
     let uplink = |c: &RouterConfigView| {
         c.uplink
             .as_ref()
-            .map(|u| format!("{} ({:?})", u.interface, u.mode))
+            .map(|u| format!("{} ({})", u.interface, mode_label(u.mode)))
             .unwrap_or_else(|| "none".into())
     };
     let mut lines = vec![
@@ -433,8 +466,11 @@ pub(crate) fn plan_lines(
                 .any(|current| current == rule)
             {
                 lines.push(format!(
-                    "Removed share: {} -> {} ({:?})",
-                    rule.from, rule.to, rule.source_subnet
+                    "Removed share: {} → {} (source {})",
+                    rule.from,
+                    rule.to,
+                    rule.source_subnet
+                        .map_or_else(|| "any".into(), |subnet| subnet.to_string())
                 ));
             }
         }
@@ -666,7 +702,7 @@ mod tests {
             ..Default::default()
         };
         let text = plan_lines(&RouterConfigView::default(), Some(&previous)).join("\n");
-        assert!(text.contains("Removed share: lan0 -> wan0"));
+        assert!(text.contains("Removed share: lan0 → wan0 (source"));
         assert!(text.contains("Previous VPN hop 1: old"));
         assert!(text.contains("New VPN chain: none"));
     }

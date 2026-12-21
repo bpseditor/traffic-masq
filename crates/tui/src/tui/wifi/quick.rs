@@ -9,7 +9,7 @@ pub(in crate::tui) fn uplink(app: &TuiApp, selected: Option<&str>) -> Option<Str
     let mut links = app.dashboard.interfaces.iter().filter(|s| {
         !s.interface.is_wireless
             && s.interface.name != "lo"
-            && s.interface.is_up
+            && s.interface.link_state() == traffic_masq_protocol::LinkState::Up
             && s.has_default_route
             && !s.ipv4_addresses.is_empty()
             && selected.is_none_or(|name| s.interface.name == name)

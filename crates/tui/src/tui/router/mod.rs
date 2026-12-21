@@ -305,6 +305,7 @@ pub(crate) struct RouteEditor {
     pub(crate) field: RouteEditorField,
     pub(crate) cursor: usize,
     pub(crate) available_interfaces: Vec<String>,
+    pub(crate) error: Option<super::input::FormError<RouteEditorField>>,
 }
 
 impl RouteEditor {
@@ -358,9 +359,6 @@ impl RouterPendingView {
         self.recovery.is_some() || self.rollback_failure.is_some()
     }
 }
-
-const ROUTER_APPLY_LABEL: &str = "[Apply temporarily] (Enter)";
-const ROUTER_CANCEL_LABEL: &str = "[Cancel] return without applying (Esc)";
 
 /// Saved intent and kernel observations are complementary interface inventories.
 pub(crate) fn known_interface_names(app: &TuiApp) -> std::collections::BTreeSet<String> {

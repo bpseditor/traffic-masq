@@ -303,14 +303,18 @@ fn refreshing_preserves_footer_notification_and_does_not_flash_for_fast_reads() 
                     &snapshot,
                     None,
                     Duration::from_millis(100),
-                    true,
+                    Progress::Refreshing,
                     None,
                 );
             })
             .unwrap();
         assert_eq!(terminal.backend().buffer(), &snapshot);
 
-        for cancellable in [true, false] {
+        for (progress, label) in [
+            (Progress::Refreshing, "Refreshing"),
+            (Progress::Waiting, "Waiting for the daemon"),
+            (Progress::Applying, "Applying changes"),
+        ] {
             terminal
                 .draw(|frame| {
                     render_operation_snapshot(
@@ -318,7 +322,7 @@ fn refreshing_preserves_footer_notification_and_does_not_flash_for_fast_reads() 
                         &snapshot,
                         None,
                         Duration::from_secs(2),
-                        cancellable,
+                        progress,
                         None,
                     );
                 })
@@ -327,11 +331,7 @@ fn refreshing_preserves_footer_notification_and_does_not_flash_for_fast_reads() 
             let progress: String = (1..width - 1)
                 .map(|x| buffer[(x, height - 3)].symbol())
                 .collect();
-            assert!(progress.contains(if cancellable {
-                "Refreshing"
-            } else {
-                "Applying changes"
-            }));
+            assert!(progress.contains(label));
             for y in [height - 2, height - 1] {
                 for x in 0..width {
                     assert_eq!(
@@ -358,7 +358,14 @@ fn operation_snapshot_redraws_safely_after_terminal_resize() {
     let mut resized = Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
     resized
         .draw(|frame| {
-            render_operation_snapshot(frame, &snapshot, None, Duration::from_secs(2), false, None);
+            render_operation_snapshot(
+                frame,
+                &snapshot,
+                None,
+                Duration::from_secs(2),
+                Progress::Applying,
+                None,
+            );
         })
         .unwrap();
     let rendered = resized
@@ -1501,7 +1508,7 @@ fn applying_cancel_accepts_escape_and_only_the_visible_status_mouse_target() {
                     &snapshot,
                     None,
                     Duration::from_secs(2),
-                    false,
+                    Progress::Applying,
                     Some("Cancellation requested"),
                 );
             })
@@ -1713,4 +1720,68 @@ async fn force_cancel_pins_target_defaults_to_back_and_handles_mouse() {
         assert_eq!(calls[0].body["token"], "new");
         assert!(confirmation::recovery_target(&app).is_some());
     }
+}
+
+#[test]
+fn footer_messages_expire_with_their_context() {
+    let mut app = TuiApp::default();
+    app.push_hint("blocked");
+    assert!(app.log_view.logs.is_empty(), "hints stay out of the log");
+    let before = app.message_context();
+    app.expire_message(&before);
+    assert!(app.message.is_none());
+
+    app.push_message(LogLevel::Info, "saved");
+    let before = app.message_context();
+    app.expire_message(&before);
+    assert!(app.message.is_some(), "kept on the same screen");
+    app.screen = Screen::Log;
+    app.expire_message(&before);
+    assert!(app.message.is_none());
+
+    // A message pushed by the same action that changed the screen is new.
+    let before = app.message_context();
+    app.push_message(LogLevel::Info, "applied");
+    app.screen = Screen::Dashboard;
+    app.expire_message(&before);
+    assert_eq!(app.message.as_deref(), Some("applied"));
+
+    let before = app.message_context();
+    app.push_sticky_message(LogLevel::Warn, "withdrawn");
+    let sticky = app.message_context();
+    assert_ne!(before, sticky);
+    app.screen = Screen::Log;
+    app.expire_message(&sticky);
+    assert!(app.message.is_some(), "a tab switch must not hide it");
+
+    // A newly applied change must not sit next to the result of the last one.
+    let before = app.message_context();
+    app.confirmation.pending = Some(traffic_masq_protocol::PendingNetworkChange {
+        token: "next".into(),
+        interface: "lan1".into(),
+        rollback_timeout_seconds: 60,
+        expires_at_unix: current_unix_time() + 60,
+        phase: Default::default(),
+        last_error: None,
+        recovery_progress: None,
+    });
+    app.screen = Screen::PendingChange;
+    app.expire_message(&before);
+    assert!(app.message.is_none());
+
+    app.push_input_error("invalid value");
+    assert!(app.log_view.logs.back().is_some());
+    let before = app.message_context();
+    app.expire_message(&before);
+    assert!(
+        app.message.is_none(),
+        "corrected input is not still rejected"
+    );
+}
+
+#[test]
+fn a_wrong_password_is_named_and_other_errors_are_kept() {
+    let wrong = anyhow::anyhow!("authentication required (HTTP 401 Unauthorized)");
+    assert_eq!(sign_in_error(&wrong), "Incorrect password. Try again.");
+    assert!(sign_in_error(&anyhow::anyhow!("connection refused")).contains("connection refused"));
 }

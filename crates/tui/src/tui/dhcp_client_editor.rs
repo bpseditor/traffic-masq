@@ -139,6 +139,14 @@ pub(crate) fn focus_action(app: &mut TuiApp, slot: usize) {
     }
 }
 
+fn on_off(value: bool) -> &'static str {
+    if value {
+        "on"
+    } else {
+        "off"
+    }
+}
+
 pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiApp) {
     if let Some(dialog) = exit_confirmation(app) {
         dialog.render(
@@ -153,41 +161,36 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
     let Some(editor) = &app.dhcp_ui.dhcp_client_editor else {
         return;
     };
-    let block = panel("DHCP Client settings");
+    let block = panel("DHCP client · Editing");
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let mut lines = vec![
-        Line::from(format!(
-            "Interface: {}",
-            super::interface_status::describe(app, &editor.interface)
-        )),
+        super::interface_status::described_line(app, "Device", &editor.interface),
         Line::styled(
-            "DHCP client configuration requires confirmation with a rollback timer.",
-            Style::default().fg(theme::WARN),
+            "Changes are temporary until you confirm them.",
+            Style::default().fg(theme::MUTED),
         ),
         Line::from(""),
     ];
-    let bar = super::layout::ActionBar::mapped(
-        inner.width,
-        [(5, "Apply DHCP client settings now"), (6, "Cancel")],
-    );
+    let bar =
+        super::layout::ActionBar::mapped(inner.width, [(5, "Apply temporarily"), (6, "Cancel")]);
     let [inner, controls] = bar.split(inner);
     let selected = FIELDS.iter().position(|field| editor.field == *field);
     bar.render(frame, controls, &mut app.ui, selected, &[]);
     for (index, field) in FIELDS.iter().enumerate() {
         let selected = editor.field == *field;
-        let style = Style::default().fg(if selected { theme::ACCENT } else { theme::TEXT });
+        let style = Style::default();
         let label = match field {
             Field::Metric => "Route metric".to_string(),
             Field::Hostname => "Hostname (empty: do not send)".to_string(),
             Field::DefaultRoute => format!(
                 "Install default route: {}",
-                editor.config.install_default_route
+                on_off(editor.config.install_default_route)
             ),
-            Field::Dns => format!("Request DNS: {}", editor.config.request_dns),
+            Field::Dns => format!("Request DNS: {}", on_off(editor.config.request_dns)),
             Field::Release => format!(
                 "Send Release on shutdown: {}",
-                editor.config.send_release_on_shutdown
+                on_off(editor.config.send_release_on_shutdown)
             ),
             Field::Apply | Field::Cancel => continue,
         };
@@ -215,10 +218,7 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
         ));
         lines.push(Line::from(spans));
     }
-    lines.push(Line::from(""));
-    lines.push(Line::from(
-        "Enter toggles options. Esc: back (confirms discarding edits).",
-    ));
+    let lines = super::layout::highlight_focus(lines, inner.width);
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
@@ -279,7 +279,7 @@ pub(crate) async fn handle_key(app: &mut TuiApp, key: KeyCode, client: &ApiClien
                         app.push_message(LogLevel::Info, format!("DHCP client settings applied on {interface}"));
                         super::dhcp_client::refresh(app, client).await;
                     }
-                    Ok(Response::DhcpClientError { detail }) => app.push_message(LogLevel::Error, format!("DHCP client settings failed: {detail:?}")),
+                    Ok(Response::DhcpClientError { detail }) => app.push_message(LogLevel::Error, format!("DHCP client settings failed: {detail}")),
                     Ok(Response::Error { message }) => app.push_message(LogLevel::Error, message),
                     Ok(_) => app.push_message(LogLevel::Error, "Unexpected DHCP client response; inspect current state before retrying"),
                     Err(error) => app.push_message(LogLevel::Error, format!("Apply outcome unverified: {error}. Inspect current state before retrying")),

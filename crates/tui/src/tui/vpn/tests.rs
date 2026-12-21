@@ -1169,3 +1169,17 @@ x
     editor.move_config_cursor(KeyCode::End);
     assert_eq!(editor.cursor, 5);
 }
+
+#[test]
+fn import_name_is_completed_or_taken_from_the_file() {
+    for (name, path, expected) in [
+        ("home", None, Some("home.conf")),
+        (" home.conf ", None, Some("home.conf")),
+        ("", Some("/etc/wireguard/office.conf"), Some("office.conf")),
+        ("", Some("/etc/wireguard/office"), Some("office.conf")),
+        ("", None, None),
+        ("", Some("/"), None),
+    ] {
+        assert_eq!(profile_file_name(name, path).as_deref(), expected);
+    }
+}

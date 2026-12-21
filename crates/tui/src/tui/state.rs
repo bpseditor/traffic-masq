@@ -25,6 +25,9 @@ pub(super) struct ConfirmationState {
     pub(super) pending: Option<PendingNetworkChange>,
     pub(super) pending_return_screen: Screen,
     pub(super) pending_focus: usize,
+    pub(super) outcome: pending_outcome::Tracker,
+    pub(super) quit: bool,
+    pub(super) guard: Option<confirmation::Guard>,
 }
 
 impl Default for ConfirmationState {
@@ -36,6 +39,9 @@ impl Default for ConfirmationState {
             pending_return_screen: Screen::Dashboard,
             pending_focus: 0,
             force_cancel: None,
+            outcome: pending_outcome::Tracker::default(),
+            quit: false,
+            guard: None,
         }
     }
 }
@@ -45,6 +51,9 @@ pub(super) struct DhcpUiState {
     pub(super) dhcp_editor: Option<DhcpEditor>,
     pub(super) server_original: [String; 5],
     pub(super) server_exit_requested: bool,
+    /// The focused value is untouched, so the first typed character replaces it.
+    pub(super) server_replace_on_type: bool,
+    pub(super) server_error: Option<(dhcp::DhcpField, String)>,
     pub(super) dhcp_leases: Option<DhcpLeasesView>,
     pub(super) dhcp_clients: Vec<DhcpClientStatusView>,
     pub(super) dhcp_interfaces: Vec<String>,

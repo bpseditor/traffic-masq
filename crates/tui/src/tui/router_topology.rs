@@ -16,6 +16,8 @@ use super::layout::panel;
 use super::router::RouterData;
 use super::{theme, TuiApp};
 
+mod diagram;
+
 #[derive(Debug, Default, Clone)]
 pub(crate) struct TopologyView {
     pub(crate) open: bool,
@@ -81,7 +83,7 @@ fn arrow() -> Line<'static> {
     note("      ↓")
 }
 
-fn topology_lines(router: &RouterData, expanded: bool) -> Vec<Line<'static>> {
+fn topology_lines(router: &RouterData) -> Vec<Line<'static>> {
     let rows = router.route_rows();
     let selected_row = rows.get(router.selected_route);
     let selected_route = selected_row.and_then(super::router::row_config);
@@ -137,23 +139,6 @@ fn topology_lines(router: &RouterData, expanded: bool) -> Vec<Line<'static>> {
             lines.push(note("  No forwarding connections"));
         }
         lines.push(note("Routes determine the packet path."));
-        if expanded {
-            lines.push(note("Observed default routes"));
-            for route in router
-                .routes
-                .iter()
-                .filter(|route| route.destination.prefix_len() == 0)
-            {
-                lines.push(note(format!(
-                    "  {} via {} (table {})",
-                    route.output_interface.as_deref().unwrap_or("unknown"),
-                    route
-                        .gateway
-                        .map_or("on-link".into(), |gateway| gateway.to_string()),
-                    route.table
-                )));
-            }
-        }
     }
     if router.proposed_router_config.forwarding.is_none() {
         lines.push(note(
@@ -222,7 +207,7 @@ fn topology_lines(router: &RouterData, expanded: bool) -> Vec<Line<'static>> {
     if chain.is_empty() {
         lines.push(note("  VPN: none configured"));
     } else {
-        for (index, hop) in chain.iter().enumerate().rev() {
+        for index in (0..chain.len()).rev() {
             lines.push(arrow());
             let interface = hop_interface_name(index as u32);
             lines.push(node(
@@ -230,9 +215,6 @@ fn topology_lines(router: &RouterData, expanded: bool) -> Vec<Line<'static>> {
                 Some(true),
                 related(&interface),
             ));
-            if expanded {
-                lines.push(note(format!("    Profile: {}", hop.profile_name)));
-            }
         }
     }
     lines.push(arrow());
@@ -403,9 +385,31 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
     let block = panel("Topology");
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    let diagram = expanded && inner.width >= diagram::MIN_WIDTH;
     // Keep this qualification visible even when the diagram is scrolled.
     frame.render_widget(
-        Paragraph::new("Configured links; not a probe\n▶ related; yellow: external"),
+        Paragraph::new(if diagram {
+            vec![
+                Line::from("Configured links; not a probe. Internet access is not tested."),
+                Line::from(vec![
+                    Span::styled("● up  ", Style::default().fg(theme::GOOD)),
+                    Span::styled("✕ down/missing  ", Style::default().fg(theme::BAD)),
+                    Span::styled(
+                        "? unknown  [ext] external  ",
+                        Style::default().fg(theme::WARN),
+                    ),
+                    Span::styled(
+                        "underlined: selected route",
+                        Style::default().fg(theme::ACCENT),
+                    ),
+                ]),
+            ]
+        } else {
+            vec![
+                Line::from("Configured links; not a probe"),
+                Line::from("▶ related; yellow: external"),
+            ]
+        }),
         Rect::new(inner.x, inner.y, inner.width, inner.height.min(2)),
     );
     let content = Rect::new(
@@ -414,12 +418,17 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
         inner.width,
         inner.height.saturating_sub(3),
     );
-    let mut lines = topology_lines(&app.router, expanded);
-    let mut configs = vec![&app.router.proposed_router_config];
-    if let Some(saved) = &app.router.saved_router_config {
-        configs.push(saved);
-    }
-    lines.extend(super::interface_status::router_lines(app, &configs));
+    let lines = if diagram {
+        diagram::lines(app, content.width)
+    } else {
+        let mut lines = topology_lines(&app.router);
+        let mut configs = vec![&app.router.proposed_router_config];
+        if let Some(saved) = &app.router.saved_router_config {
+            configs.push(saved);
+        }
+        lines.extend(super::interface_status::router_lines(app, &configs));
+        lines
+    };
     let lines = wrap_lines(lines, content.width);
     let max_width = lines
         .iter()
@@ -444,7 +453,7 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
     if inner.height > 2 {
         let footer = Rect::new(inner.x, inner.bottom() - 1, inner.width, 1);
         let (label, button_len) = if expanded {
-            let text = "[Back: t / Esc / Enter]";
+            let text = "[Back]";
             (text, text.len() as u16)
         } else {
             let button_text = "[t: expand]";

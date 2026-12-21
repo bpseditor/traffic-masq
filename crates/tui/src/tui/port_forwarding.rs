@@ -39,10 +39,32 @@ pub(crate) struct Editor {
     field: usize,
     rules: Vec<PortForwardConfig>,
     editing: Option<usize>,
+    /// Existing interfaces offered for the first two fields.
+    interfaces: Vec<String>,
     error: Option<String>,
     error_field: Option<usize>,
 }
 impl Editor {
+    fn choose_interface(&mut self, forward: bool) {
+        let value = &mut self.values[self.field];
+        let current = self.interfaces.iter().position(|name| name == value);
+        let count = self.interfaces.len();
+        let next = match (current, forward) {
+            _ if count == 0 => return,
+            (Some(index), true) => (index + 1) % count,
+            (Some(index), false) => (index + count - 1) % count,
+            (None, _) => 0,
+        };
+        value.clone_from(&self.interfaces[next]);
+    }
+
+    fn clear_error(&mut self) {
+        if self.error_field.is_none() || self.error_field == Some(self.field) {
+            self.error = None;
+            self.error_field = None;
+        }
+    }
+
     fn save(&self) -> Result<Vec<PortForwardConfig>, super::input::FormError<usize>> {
         use super::input::FormError;
         let v = &self.values;
@@ -118,8 +140,16 @@ impl Editor {
     }
 }
 pub(crate) fn describe(prefix: &str, r: &PortForwardConfig) -> String {
+    format!("{prefix}: {}", rule_text(r))
+}
+
+fn describe_row(marker: &str, r: &PortForwardConfig) -> String {
+    format!("{marker} {}", rule_text(r))
+}
+
+fn rule_text(r: &PortForwardConfig) -> String {
     format!(
-        "{prefix}: {} {} {}:{} → {} {}:{} (source {})",
+        "{} {} {}:{} → {} {}:{} (source {})",
         r.from,
         r.protocol.as_str(),
         r.destination_address
@@ -177,12 +207,21 @@ async fn open(app: &mut TuiApp, client: &ApiClient, edit: bool) {
     } else {
         None
     };
-    let from = app
+    let mut interfaces: Vec<String> = router::known_interface_names(app)
+        .into_iter()
+        .filter(|name| name != "lo")
+        .collect();
+    let uplink = app
         .router
         .proposed_router_config
         .uplink
         .as_ref()
-        .map(|u| u.interface.clone())
+        .map(|u| u.interface.clone());
+    let from = uplink
+        .or_else(|| {
+            super::forwarding::default_egress(app, &interfaces)
+                .map(|index| interfaces[index].clone())
+        })
         .unwrap_or_default();
     let to = app
         .router
@@ -220,6 +259,10 @@ async fn open(app: &mut TuiApp, client: &ApiClient, edit: bool) {
             String::new(),
         ]
     };
+    // Keep saved names selectable while their device is absent.
+    interfaces.extend(values[..2].iter().filter(|name| !name.is_empty()).cloned());
+    interfaces.sort();
+    interfaces.dedup();
     let cursors = std::array::from_fn(|i| super::input::grapheme_count(&values[i]));
     app.router_ui.port_forwarding = Some(Editor {
         values,
@@ -227,6 +270,7 @@ async fn open(app: &mut TuiApp, client: &ApiClient, edit: bool) {
         field: 0,
         rules,
         editing,
+        interfaces,
         error: None,
         error_field: None,
     });
@@ -278,11 +322,15 @@ pub(crate) fn render_list(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut 
     .split(area);
     frame.render_widget(
         Paragraph::new(if app.router.staged {
-            "Draft — not applied. Review / Apply to continue"
+            "Draft — not applied. Press v to review all router changes."
         } else {
             "IPv4 TCP/UDP port forwarding to another host"
         })
-        .style(Style::default().fg(theme::MUTED)),
+        .style(Style::default().fg(if app.router.staged {
+            theme::WARN
+        } else {
+            theme::MUTED
+        })),
         chunks[0],
     );
     let block = panel("Port forwarding");
@@ -299,7 +347,7 @@ pub(crate) fn render_list(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut 
         .map(|(i, rule)| {
             wrap_lines(
                 vec![
-                    Line::from(describe(
+                    Line::from(describe_row(
                         if i == app.router.selected_port_forward {
                             "▶"
                         } else {
@@ -325,18 +373,17 @@ pub(crate) fn render_list(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut 
     let scroll = app.router.selected_port_forward.saturating_sub(visible - 1);
     let mut lines = Vec::new();
     for (i, row) in wrapped.into_iter().enumerate().skip(scroll).take(visible) {
-        let style = if i == app.router.selected_port_forward && !app.router.sharing_actions_focused
-        {
-            super::layout::selected_row()
-        } else {
-            Style::default()
-        };
         let padding = row_height - row.len();
-        lines.extend(row.into_iter().map(|line| line.style(style)));
+        let focused = i == app.router.selected_port_forward && !app.router.sharing_actions_focused;
+        lines.extend(if focused {
+            super::layout::focus_rows(row, inner.width)
+        } else {
+            row
+        });
         lines.extend((0..padding).map(|_| Line::from("")));
     }
     if lines.is_empty() {
-        lines.push(Line::from("No port forwards. Choose Add."));
+        lines.push(Line::from("No port forwards. Press Enter to add one."));
     }
     frame.render_widget(Paragraph::new(lines).block(block), chunks[1]);
     app.ui.list_area = Some(Rect {
@@ -346,7 +393,7 @@ pub(crate) fn render_list(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut 
     app.ui.list_row_height = row_height as u16;
     app.ui.list_count = rules.len();
     app.ui.list_scroll_offset = scroll;
-    let block = panel("Port forwarding actions");
+    let block = panel("Actions");
     let inner = block.inner(chunks[2]);
     frame.render_widget(block, chunks[2]);
     let selected = app
@@ -373,6 +420,7 @@ pub(crate) async fn handle_list_key(app: &mut TuiApp, key: KeyCode, client: &Api
         KeyCode::Tab | KeyCode::BackTab => {
             app.router.sharing_actions_focused = !app.router.sharing_actions_focused
         }
+        KeyCode::Char('v') => router::open_router_plan(app, client).await,
         KeyCode::Char('a') => open(app, client, false).await,
         KeyCode::Delete => delete(app, client).await,
         KeyCode::Up if !app.router.sharing_actions_focused => {
@@ -395,9 +443,8 @@ pub(crate) async fn handle_list_key(app: &mut TuiApp, key: KeyCode, client: &Api
         }
         KeyCode::Enter | KeyCode::Char(' ') => {
             if !app.router.sharing_actions_focused {
-                if !app.router.proposed_router_config.port_forwards.is_empty() {
-                    open(app, client, true).await;
-                }
+                let edit = !app.router.proposed_router_config.port_forwards.is_empty();
+                open(app, client, edit).await;
                 return;
             }
             match app.router.sharing_action {
@@ -420,9 +467,9 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
         return;
     };
     let block = panel(if e.editing.is_some() {
-        "Edit port forward"
+        "Route · Edit port forward"
     } else {
-        "Add port forward"
+        "Route · Add port forward"
     });
     let bar = super::layout::ActionBar::new(block.inner(area).width, ["Save port forward"]);
     let body = block.inner(area);
@@ -441,9 +488,7 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
         let style = if e.error_field == Some(i) {
             Style::default().fg(theme::BAD)
         } else if selected {
-            Style::default()
-                .fg(theme::SELECTED_FG)
-                .bg(theme::SELECTED_BG)
+            super::layout::selected_row()
         } else {
             Style::default()
         };
@@ -451,7 +496,9 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
             format!("{} {label}: ", if selected { "▶" } else { " " }),
             style,
         )];
-        if selected && i != 2 {
+        if i < 2 && e.values[i].is_empty() {
+            spans.push(Span::styled("< choose >", style));
+        } else if selected && i > 2 {
             spans.extend(super::input::render_value_with_cursor(
                 &e.values[i],
                 e.cursors[i],
@@ -464,7 +511,12 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
         if selected {
             focus_row = lines.len();
         }
-        lines.extend(wrap_lines(vec![Line::from(spans)], inner.width));
+        let row = wrap_lines(vec![Line::from(spans)], inner.width);
+        lines.extend(if selected {
+            super::layout::focus_rows(row, inner.width)
+        } else {
+            row
+        });
         if i < 2 && !e.values[i].trim().is_empty() {
             lines.extend(wrap_lines(
                 vec![Line::from(format!(
@@ -486,12 +538,6 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
             }
         }
     }
-    lines.extend(wrap_lines(
-        vec![Line::from(
-            "Enter: next / activate | Tab: next | Esc: cancel",
-        )],
-        inner.width,
-    ));
     if e.error_field.is_none() {
         if let Some(error) = &e.error {
             lines.extend(wrap_lines(
@@ -554,23 +600,21 @@ pub(crate) fn handle_key(app: &mut TuiApp, key: KeyCode) {
                 e.error = Some(error.message);
             }
         },
+        KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') if e.field < 2 => {
+            e.choose_interface(key != KeyCode::Left);
+            e.clear_error();
+        }
         KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') | KeyCode::Enter if e.field == 2 => {
             e.values[2] = if e.values[2] == "tcp" { "udp" } else { "tcp" }.into();
-            if e.error_field.is_none() || e.error_field == Some(2) {
-                e.error = None;
-                e.error_field = None;
-            }
+            e.clear_error();
         }
         KeyCode::Enter if e.field < 8 => e.field += 1,
-        key if e.field < 8 && e.field != 2 => {
+        key if (3..8).contains(&e.field) => {
             let previous = e.values[e.field].clone();
             super::input::TextEditor::new(&mut e.values[e.field], &mut e.cursors[e.field])
                 .handle_key(key);
-            if previous != e.values[e.field]
-                && (e.error_field.is_none() || e.error_field == Some(e.field))
-            {
-                e.error = None;
-                e.error_field = None;
+            if previous != e.values[e.field] {
+                e.clear_error();
             }
         }
         _ => {}
@@ -597,6 +641,7 @@ mod tests {
             field: 8,
             rules: vec![],
             editing: None,
+            interfaces: vec!["lan0".into(), "wan0".into()],
             error: None,
             error_field: None,
         }
@@ -623,6 +668,29 @@ mod tests {
         handle_key(&mut app, KeyCode::Esc);
         assert_eq!(app.router.proposed_router_config, config);
     }
+    #[test]
+    fn interfaces_are_chosen_from_the_list_and_never_typed() {
+        let mut app = TuiApp::default();
+        let mut e = editor();
+        e.interfaces = vec!["lan0".into(), "lan1".into(), "wan0".into()];
+        e.values[0].clear();
+        e.field = 0;
+        app.router_ui.port_forwarding = Some(e);
+        let value =
+            |app: &TuiApp| app.router_ui.port_forwarding.as_ref().unwrap().values[0].clone();
+        for (key, expected) in [
+            (KeyCode::Char('3'), ""),
+            (KeyCode::Right, "lan0"),
+            (KeyCode::Left, "wan0"),
+            (KeyCode::Char(' '), "lan0"),
+        ] {
+            handle_key(&mut app, key);
+            assert_eq!(value(&app), expected);
+        }
+        handle_key(&mut app, KeyCode::Enter);
+        assert_eq!(app.router_ui.port_forwarding.as_ref().unwrap().field, 1);
+    }
+
     #[test]
     fn invalid_or_overlapping_rules_keep_the_form_open() {
         let mut app = TuiApp::default();
@@ -764,6 +832,7 @@ mod ux_tests {
             field: 0,
             rules: vec![],
             editing: None,
+            interfaces: vec!["lan0".into(), "wan0".into()],
             error: None,
             error_field: None,
         }

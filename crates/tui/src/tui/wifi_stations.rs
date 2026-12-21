@@ -54,8 +54,8 @@ pub(crate) async fn open(app: &mut TuiApp, client: &ApiClient, interface: String
 fn response_error(response: Response) -> String {
     match response {
         Response::Error { message } => message,
-        Response::WifiError { detail } => format!("{detail:?}"),
-        other => format!("Unexpected response: {other:?}"),
+        Response::WifiError { detail } => detail.to_string(),
+        other => format!("Unexpected response: {}", crate::tui::api::describe(&other)),
     }
 }
 
@@ -175,11 +175,11 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
     let Some(view) = &mut app.wifi_ui.wifi_stations else {
         return;
     };
-    let block = panel("Connected Wi-Fi devices");
+    let block = panel("Wi-Fi · Connected devices");
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let mut lines = vec![Line::from(format!(
-        "AP: {} | Associated clients: {}",
+        "Access point: {} · connected: {}",
         view.interface,
         if view.loaded {
             view.stations.len().to_string()
@@ -233,19 +233,11 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
         let lease = lease_for(view, station.mac, now)
             .map(|l| format!("{} / {}s", l.ip, l.expires_at_unix.saturating_sub(now)))
             .unwrap_or_else(|| "unknown (no active DHCP lease)".into());
-        let style = Style::default().fg(if index == view.selected {
-            theme::ACCENT
-        } else {
-            theme::TEXT
-        });
-        lines.push(Line::styled(
-            format!(
-                "{} {}  {lease}",
-                if index == view.selected { "▶" } else { " " },
-                station.mac
-            ),
-            style,
-        ));
+        lines.push(Line::raw(format!(
+            "{} {}  {lease}",
+            if index == view.selected { "▶" } else { " " },
+            station.mac
+        )));
         let details = ["signal", "connected_time", "rx_bytes", "tx_bytes"]
             .iter()
             .filter_map(|key| station.raw.get(*key).map(|v| format!("{key}={v}")))
@@ -260,7 +252,7 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
         lines.push(Line::from("No associated clients"));
     }
     frame.render_widget(
-        Paragraph::new(lines),
+        Paragraph::new(super::layout::highlight_focus(lines, inner.width)),
         Rect::new(inner.x, inner.y, inner.width, header + available),
     );
     let selected = ACTIONS.iter().position(|(focus, _)| view.focus == *focus);

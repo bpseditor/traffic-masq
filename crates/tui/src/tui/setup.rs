@@ -306,10 +306,8 @@ fn ports(app: &TuiApp, wireless: bool) -> String {
                 s.interface.name,
                 if s.has_default_route {
                     "default route"
-                } else if s.interface.is_up {
-                    "up"
                 } else {
-                    "down"
+                    s.interface.link_state().label()
                 }
             )
         })
@@ -319,6 +317,26 @@ fn ports(app: &TuiApp, wireless: bool) -> String {
     } else {
         links.join(", ")
     }
+}
+
+/// Shorten at a separator and say how much is hidden instead of cutting a name.
+fn fit_list(text: String, width: usize) -> String {
+    use unicode_width::UnicodeWidthStr;
+    if text.width() <= width {
+        return text;
+    }
+    let items: Vec<_> = text.split(", ").collect();
+    (1..items.len())
+        .rev()
+        .map(|shown| {
+            format!(
+                "{} +{} more",
+                items[..shown].join(", "),
+                items.len() - shown
+            )
+        })
+        .find(|line| line.width() <= width)
+        .unwrap_or(text)
 }
 
 pub(super) fn render(frame: &mut ratatui::Frame<'_>, app: &mut TuiApp) {
@@ -338,14 +356,17 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, app: &mut TuiApp) {
     } else {
         "What would you like to do?"
     };
-    frame.render_widget(layout::panel("traffic-masq  /  Setup"), area);
+    frame.render_widget(layout::panel("Setup"), area);
     frame.render_widget(
         Paragraph::new(title).style(Style::default().fg(theme::ACCENT)),
         row(1, 1),
     );
     for (y, label, wifi) in [(3, "Wi-Fi", true), (4, "Other links", false)] {
         frame.render_widget(
-            Paragraph::new(format!("{label:13}{}", ports(app, wifi))),
+            Paragraph::new(format!(
+                "{label:13}{}",
+                fit_list(ports(app, wifi), usize::from(width - 6).saturating_sub(13))
+            )),
             row(y, 1),
         );
     }
@@ -355,17 +376,39 @@ pub(super) fn render(frame: &mut ratatui::Frame<'_>, app: &mut TuiApp) {
     } else {
         GOALS.iter().map(|goal| goal.title).collect()
     };
+    let no_radio = app.dashboard.interfaces_updated.is_some()
+        && !app
+            .dashboard
+            .interfaces
+            .iter()
+            .any(|s| s.interface.is_wireless);
     for (i, label) in labels.into_iter().enumerate() {
+        let blocked = guide.step.is_none()
+            && no_radio
+            && GOALS[i]
+                .steps
+                .iter()
+                .any(|step| matches!(step, Wireless | AccessPoint));
+        let label = if blocked {
+            format!("{label}  (no Wi-Fi adapter)")
+        } else {
+            label.to_owned()
+        };
         let style = if i == selected {
-            Style::default()
-                .bg(theme::SELECTED_BG)
-                .fg(theme::SELECTED_FG)
+            super::layout::selected_row()
+        } else if blocked {
+            Style::default().fg(theme::MUTED)
         } else {
             Style::default()
         };
         let rect = row(6 + i as u16, 1);
         frame.render_widget(
-            Paragraph::new(format!("  {}   {label}", i + 1)).style(style),
+            Paragraph::new(format!(
+                "{} {}   {label}",
+                if i == selected { "▶" } else { " " },
+                i + 1
+            ))
+            .style(style),
             rect,
         );
         app.ui.buttons.push((rect, i));

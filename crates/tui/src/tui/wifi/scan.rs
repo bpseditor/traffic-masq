@@ -4,9 +4,10 @@ pub(crate) fn render_wifi_scan(frame: &mut ratatui::Frame<'_>, area: Rect, app: 
     let Some(scan) = &app.wifi_ui.wifi_scan else {
         return;
     };
-    let area = crate::tui::interface_status::render_context(frame, area, app, &scan.interface);
-    let block = panel(&format!("Scan results on {}", scan.interface));
+    let block = panel(&format!("Wi-Fi · Networks near {}", scan.interface));
     let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let inner = crate::tui::interface_status::render_context(frame, inner, app, &scan.interface);
     let offset = scan
         .selected
         .saturating_sub(inner.height.saturating_sub(1) as usize);
@@ -40,8 +41,11 @@ pub(crate) fn render_wifi_scan(frame: &mut ratatui::Frame<'_>, area: Rect, app: 
         })
         .collect::<Vec<_>>();
     frame.render_widget(
-        Paragraph::new(lines.into_iter().skip(offset).collect::<Vec<_>>()).block(block),
-        area,
+        Paragraph::new(crate::tui::layout::highlight_focus(
+            lines.into_iter().skip(offset).collect(),
+            inner.width,
+        )),
+        inner,
     );
 }
 

@@ -141,3 +141,30 @@ fn action_bar_wraps_and_keeps_mapped_mouse_slots_on_visible_labels() {
         assert_eq!(buffer[(warning.x, warning.y)].fg, theme::WARN);
     }
 }
+
+#[test]
+fn focus_covers_the_row_and_keeps_errors_and_the_cursor_visible() {
+    let cursor = Style::default().bg(theme::SELECTED_BG);
+    let lines = highlight_focus(
+        vec![
+            Line::from("  plain"),
+            Line::from(vec![Span::raw("▶ field: "), Span::styled(" ", cursor)]),
+            Line::styled("▶ wrong", Style::default().fg(theme::BAD)),
+        ],
+        20,
+    );
+    assert_eq!(lines[0].style, Style::default());
+    for line in &lines[1..] {
+        assert_eq!(line.width(), 20, "the whole row is highlighted");
+        assert_eq!(line.style.bg, Some(theme::FOCUS_BG));
+    }
+    assert_eq!(lines[1].spans[1].style.bg, Some(theme::SELECTED_BG));
+    assert_eq!(lines[2].style.fg, Some(theme::BAD));
+}
+
+#[test]
+fn wrapped_notes_keep_their_indent() {
+    let rows = wrap_notes(Line::from("    one two three four"), 14);
+    assert!(rows.len() > 1);
+    assert!(rows.iter().all(|row| row.to_string().starts_with("    ")));
+}

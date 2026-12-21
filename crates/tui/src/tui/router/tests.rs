@@ -146,6 +146,7 @@ fn cycle_output_interface_rotates_options() {
         field: RouteEditorField::OutputInterface,
         cursor: 0,
         available_interfaces: vec!["eth0".into(), "wlan0".into()],
+        error: None,
     };
 
     cycle_output_interface(&mut editor, true);
@@ -178,6 +179,7 @@ fn save_route_editor_validates_and_stages_route() {
         field: RouteEditorField::Save,
         cursor: 0,
         available_interfaces: vec!["eth0".into()],
+        error: None,
     });
 
     save_route_editor(&mut app);
@@ -215,6 +217,7 @@ fn save_route_editor_auto_appends_slash_32_for_bare_ips() {
         field: RouteEditorField::Save,
         cursor: 0,
         available_interfaces: vec!["eth0".into()],
+        error: None,
     });
 
     save_route_editor(&mut app);
@@ -245,6 +248,7 @@ fn save_route_editor_rejects_host_bits_and_table_255() {
         field: RouteEditorField::Save,
         cursor: 0,
         available_interfaces: vec!["eth0".into()],
+        error: None,
     });
 
     save_route_editor(&mut app);
@@ -276,6 +280,7 @@ fn save_route_editor_rejects_missing_both_gateway_and_interface() {
         field: RouteEditorField::Save,
         cursor: 0,
         available_interfaces: vec![],
+        error: None,
     });
 
     save_route_editor(&mut app);
@@ -303,6 +308,7 @@ fn save_route_editor_rejects_unspecified_multicast_and_broadcast_gateways() {
             field: RouteEditorField::Save,
             cursor: 0,
             available_interfaces: vec![],
+            error: None,
         });
 
         save_route_editor(&mut app);
@@ -342,6 +348,7 @@ fn route_editor_retry_after_collision_replaces_original() {
             field: RouteEditorField::Save,
             cursor: 0,
             available_interfaces: vec!["eth0".into()],
+            error: None,
         });
         let before = app.router.proposed_router_config.clone();
         let before_routes = app.router.routes.clone();
@@ -700,7 +707,8 @@ fn router_buttons_wrap_and_remain_visible_at_supported_sizes() {
                 assert!(rect.bottom() <= height - 4, "button must be above footer");
             }
             let (rect, _) = action_buttons[2];
-            assert_eq!(buffer[(rect.x, rect.y)].bg, theme::SELECTED_BG);
+            // The focused action is destructive, so it keeps the warning colour.
+            assert_eq!(buffer[(rect.x, rect.y)].bg, theme::WARN);
         }
     }
 }
@@ -1833,12 +1841,11 @@ async fn router_confirmation_describes_escape_and_rollback_separately() {
         .iter()
         .map(|c| c.symbol())
         .collect();
-    assert!(text.contains("[Roll back now] (Enter)"));
-    assert!(text.contains("Esc: leave timer running"));
+    assert!(text.contains("[Roll back now]"));
+    assert!(text.contains("Esc leaves the timer running"));
     handle_router_pending_key(&mut app, KeyCode::Esc, &client).await;
     assert_eq!(app.screen, Screen::Router);
     assert!(app.router_ui.router_pending.is_some());
-    assert!(text.contains("r: cancel changes now"));
     for (width, height) in [(80, 24), (40, 10)] {
         app.screen = Screen::RouterPending;
         let mock = crate::tui::test_api::mock(vec![Response::Error {
@@ -1855,4 +1862,42 @@ async fn router_confirmation_describes_escape_and_rollback_separately() {
         assert_eq!(calls[0].body["type"], "router_rollback");
         assert!(app.router_ui.router_pending.is_some());
     }
+}
+
+#[test]
+fn route_error_is_shown_next_to_the_focused_field_until_corrected() {
+    let mut app = TuiApp {
+        screen: Screen::RouteEditor,
+        ..Default::default()
+    };
+    app.router.editor = Some(RouteEditor {
+        original_route: None,
+        destination: "10.0.0.0/99".into(),
+        gateway: "192.168.1.1".into(),
+        output_interface: None,
+        metric: String::new(),
+        table: "254".into(),
+        allow_default_route_change: false,
+        field: RouteEditorField::Save,
+        cursor: 0,
+        available_interfaces: vec![],
+        error: None,
+    });
+    save_route_editor(&mut app);
+    let editor = app.router.editor.as_ref().unwrap();
+    assert_eq!(editor.field, RouteEditorField::Destination);
+    assert_eq!(editor.cursor, "10.0.0.0/99".len());
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+    terminal
+        .draw(|frame| render_route_editor(frame, frame.area(), &mut app))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let row = |y: u16| -> String { (0..80).map(|x| buffer[(x, y)].symbol()).collect() };
+    assert!(row(1).contains("10.0.0.0/99"));
+    assert!(row(2).contains("Example: 10.0.0.0/24"), "{}", row(2));
+    assert!(!app.router.staged);
+    let editor = app.router.editor.as_mut().unwrap();
+    editor.destination = "10.0.0.0/24".into();
+    save_route_editor(&mut app);
+    assert!(app.router.staged);
 }

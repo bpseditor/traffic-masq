@@ -243,9 +243,9 @@ fn default_route_without_metric_has_zero_priority_cost() {
         owner: traffic_masq_protocol::RouteOwnerView::Static,
     };
     app.dashboard.routes = Some(vec![route("wan1", Some(600)), route("wan0", None)]);
-    let (_, to) = preferred_new_connection_endpoints(&app, &interfaces, None);
+    let (_, to) = preferred_new_connection_endpoints(&app, &interfaces, None, &[]);
     assert_eq!(interfaces[to], "wan0");
-    let (_, to) = preferred_new_connection_endpoints(&app, &interfaces, Some("wan1"));
+    let (_, to) = preferred_new_connection_endpoints(&app, &interfaces, Some("wan1"), &[]);
     assert_eq!(interfaces[to], "wan1", "explicit route selection wins");
 }
 
@@ -617,8 +617,8 @@ fn sharing_editor_and_preview_show_both_current_endpoint_states_at_minimum_size(
         .draw(|frame| super::super::render(frame, &mut app, false))
         .unwrap();
     let rendered = text(&terminal);
-    assert!(rendered.contains("lan0 · UP · traffic-masq:on"));
-    assert!(rendered.contains("wan0 · DOWN · traffic-masq:off"));
+    assert!(rendered.contains("lan0 · up · traffic-masq:on"));
+    assert!(rendered.contains("wan0 · down · traffic-masq:off"));
     assert!(
         app.ui.buttons.iter().any(|(_, slot)| *slot == 0),
         "Save remains reachable"
@@ -638,8 +638,8 @@ fn sharing_editor_and_preview_show_both_current_endpoint_states_at_minimum_size(
         .draw(|frame| super::super::render(frame, &mut app, false))
         .unwrap();
     let rendered = text(&terminal);
-    assert!(rendered.contains("Current: lan0 · UP · traffic-masq:on"));
-    assert!(rendered.contains("Current: wan0 · DOWN · traffic-masq:off"));
+    assert!(rendered.contains("Current: lan0 · up · traffic-masq:on"));
+    assert!(rendered.contains("Current: wan0 · down · traffic-masq:off"));
     assert!(rendered.contains("Client traffic uses this exit"));
 }
 
@@ -673,8 +673,8 @@ async fn sharing_status_rows_keep_mouse_selection_aligned() {
         .iter()
         .map(|cell| cell.symbol())
         .collect::<String>();
-    assert!(rendered.contains("UP tm:on"));
-    assert!(rendered.contains("DOWN tm:off"));
+    assert!(rendered.contains("up tm:on"));
+    assert!(rendered.contains("down tm:off"));
     assert_eq!(app.ui.list_row_height, 3);
     let area = app.ui.list_area.unwrap();
     super::super::handle_mouse(
@@ -718,7 +718,7 @@ fn sharing_keeps_up_green_and_shows_virtual_ap_parent_at_terminal_widths() {
         assert_eq!(app.ui.list_row_height, 4);
         let up_positions: Vec<_> = (0..24)
             .flat_map(|y| (0..width - 1).map(move |x| (x, y)))
-            .filter(|&(x, y)| buffer[(x, y)].symbol() == "U" && buffer[(x + 1, y)].symbol() == "P")
+            .filter(|&(x, y)| buffer[(x, y)].symbol() == "u" && buffer[(x + 1, y)].symbol() == "p")
             .collect();
         assert_eq!(up_positions.len(), 2);
         for (x, y) in up_positions {
@@ -873,4 +873,28 @@ async fn dhcp_sharing_keeps_selected_lan_and_finds_existing_draft_without_duplic
     assert_eq!(app.router.pane, RouterPane::Sharing);
     assert_eq!(app.router.selected_connection, 1);
     assert_eq!(displayed_rules(&app.router).unwrap().len(), 2);
+}
+
+#[test]
+fn new_connection_offers_a_network_that_is_not_shared_yet() {
+    let mut app = TuiApp::default();
+    let interfaces: Vec<String> = ["lan0", "lan1", "wan0"].map(Into::into).to_vec();
+    for name in ["lan0", "lan1"] {
+        app.dashboard.managed.insert(name.into(), true);
+        app.dashboard
+            .roles
+            .insert(name.into(), InterfaceRole::Output);
+    }
+    let rule = |from: &str| ForwardingConfig {
+        source_subnet: None,
+        from: from.into(),
+        to: "wan0".into(),
+        masquerade: true,
+    };
+    let pick = |rules: &[ForwardingConfig]| {
+        preferred_new_connection_endpoints(&app, &interfaces, Some("wan0"), rules)
+    };
+    assert_eq!(pick(&[]), (0, 2));
+    assert_eq!(pick(&[rule("lan0")]), (1, 2));
+    assert_eq!(pick(&[rule("lan0"), rule("lan1")]), (0, 2));
 }

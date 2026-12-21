@@ -337,56 +337,14 @@ pub(crate) fn render_router_plan(frame: &mut ratatui::Frame<'_>, area: Rect, app
             Style::default().fg(theme::WARN),
         ),
     );
-    let block = panel("Route · Review changes");
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    let mut lines = super::super::layout::wrap_lines(lines, inner.width);
-    let cancel_row = lines.len();
-    lines.push(Line::styled(
-        ROUTER_CANCEL_LABEL,
-        Style::default().fg(theme::ACCENT),
-    ));
-    let apply_row = lines.len();
-    lines.push(Line::styled(
-        ROUTER_APPLY_LABEL,
-        Style::default()
-            .fg(theme::SELECTED_FG)
-            .bg(theme::SELECTED_BG)
-            .add_modifier(Modifier::BOLD),
-    ));
-
-    let visible_rows = inner.height.max(1) as usize;
-    app.router.plan_max_scroll = lines.len().saturating_sub(visible_rows);
-    app.router.plan_scroll = app.router.plan_scroll.min(app.router.plan_max_scroll);
-    let offset = app.router.plan_scroll;
-
-    if cancel_row >= offset && cancel_row < offset.saturating_add(visible_rows) {
-        app.ui.buttons.push((
-            Rect {
-                x: inner.x,
-                y: inner.y + (cancel_row - offset) as u16,
-                width: (ROUTER_CANCEL_LABEL.len() as u16).min(inner.width),
-                height: 1,
-            },
-            1,
-        ));
-    }
-    if apply_row >= offset && apply_row < offset.saturating_add(visible_rows) {
-        app.ui.buttons.push((
-            Rect {
-                x: inner.x,
-                y: inner.y + (apply_row - offset) as u16,
-                width: (ROUTER_APPLY_LABEL.len() as u16).min(inner.width),
-                height: 1,
-            },
-            0,
-        ));
-    }
-
-    frame.render_widget(
-        Paragraph::new(lines).scroll((offset.min(u16::MAX as usize) as u16, 0)),
-        inner,
+    super::super::layout::render_plan_review(
+        frame,
+        area,
+        &mut app.ui,
+        "Route · Review changes",
+        lines,
+        "Apply temporarily",
+        (&mut app.router.plan_scroll, &mut app.router.plan_max_scroll),
     );
 }
 
@@ -509,7 +467,10 @@ pub(crate) async fn open_router_plan(app: &mut TuiApp, client: &ApiClient) {
         Ok(response) => {
             app.push_message(
                 LogLevel::Error,
-                format!("Could not preview router intent: {response:?}"),
+                format!(
+                    "Could not preview router intent: {}",
+                    crate::tui::api::describe(&response)
+                ),
             );
             return;
         }
@@ -535,7 +496,10 @@ pub(crate) async fn open_router_plan(app: &mut TuiApp, client: &ApiClient) {
         Ok(response) => {
             app.push_message(
                 LogLevel::Error,
-                format!("Unexpected response: {response:?}"),
+                format!(
+                    "Unexpected response: {}",
+                    crate::tui::api::describe(&response)
+                ),
             );
         }
         Err(error) => {
@@ -647,7 +611,10 @@ async fn router_apply_current_plan(app: &mut TuiApp, client: &ApiClient) {
             Ok(Response::Error { message }) => app.push_message(LogLevel::Error, message),
             Ok(response) => app.push_message(
                 LogLevel::Error,
-                format!("Unexpected Save response: {response:?}"),
+                format!(
+                    "Unexpected Save response: {}",
+                    crate::tui::api::describe(&response)
+                ),
             ),
             Err(error) => app.push_message(LogLevel::Error, error.to_string()),
         }
@@ -669,7 +636,10 @@ async fn router_apply_current_plan(app: &mut TuiApp, client: &ApiClient) {
         Ok(Response::Error { message }) => app.push_message(LogLevel::Error, message),
         Ok(response) => app.push_message(
             LogLevel::Error,
-            format!("Unexpected response: {response:?}"),
+            format!(
+                "Unexpected response: {}",
+                crate::tui::api::describe(&response)
+            ),
         ),
         Err(error) => app.push_message(LogLevel::Error, error.to_string()),
     }

@@ -80,7 +80,7 @@ pub(crate) fn move_selection(app: &mut TuiApp, forward: bool) {
 }
 
 pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiApp) {
-    let block = panel("DHCP Client");
+    let block = panel("DHCP client");
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -192,10 +192,14 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
                 continue;
             }
             details.push(Line::from(format!(
-                "  expiry {}  DNS {}",
+                "  lease expires in {}  DNS {}",
                 status
                     .expires_at_unix
-                    .map(|v| v.to_string())
+                    .map(|at| {
+                        super::dashboard::format_duration(std::time::Duration::from_secs(
+                            at.saturating_sub(super::current_unix_time()),
+                        ))
+                    })
                     .unwrap_or_else(|| "—".into()),
                 if status.dns_servers.is_empty() {
                     "—".into()
@@ -283,10 +287,9 @@ pub(crate) async fn refresh(app: &mut TuiApp, client: &ApiClient) {
                 app.dhcp_ui.dhcp_client_selected = names.first().cloned();
             }
         }
-        Ok(Response::DhcpClientError { detail }) => app.push_message(
-            LogLevel::Warn,
-            format!("Uplink DHCP unavailable: {detail:?}"),
-        ),
+        Ok(Response::DhcpClientError { detail }) => {
+            app.push_message(LogLevel::Warn, format!("Uplink DHCP unavailable: {detail}"))
+        }
         Ok(_) => app.push_message(LogLevel::Error, "Unexpected uplink DHCP response"),
         Err(error) => app.push_message(
             LogLevel::Error,
@@ -383,7 +386,7 @@ pub(crate) async fn handle_key(app: &mut TuiApp, key: KeyCode, client: &ApiClien
         }
         Ok(Response::DhcpClientError { detail }) => app.push_message(
             LogLevel::Error,
-            format!("Uplink DHCP action failed: {detail:?}"),
+            format!("Uplink DHCP action failed: {detail}"),
         ),
         Ok(Response::DhcpClientInterface { status })
             if status.interface == interface
@@ -407,7 +410,10 @@ pub(crate) async fn handle_key(app: &mut TuiApp, key: KeyCode, client: &ApiClien
         Ok(Response::Error { message }) => app.push_message(LogLevel::Error, message),
         Ok(response) => app.push_message(
             LogLevel::Error,
-            format!("Unexpected uplink DHCP action response: {response:?}"),
+            format!(
+                "Unexpected uplink DHCP action response: {}",
+                crate::tui::api::describe(&response)
+            ),
         ),
         Err(error) => app.push_message(
             LogLevel::Error,

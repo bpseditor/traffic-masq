@@ -246,7 +246,7 @@ async fn keyboard_ip_and_mac_edit_previews_applies_and_confirms_the_typed_addres
     for character in "198.18.0.1/24".chars() {
         handle_editor_key(&mut app, KeyCode::Char(character), &client).await;
     }
-    for _ in 0..5 {
+    for _ in 0..3 {
         super::super::handle_key(&mut app, KeyCode::Tab, &client, false).await;
     }
     assert_eq!(
@@ -309,6 +309,7 @@ fn default_route_editor(allow_management_change: bool) -> InterfaceEditor {
         original_randomize_mac: false,
         interface: "wlan0".into(),
         field: InterfaceEditorField::Save,
+        removed_cidr: None,
         cidr: "192.168.1.10/24".into(),
         role: InterfaceRole::Output,
         managed: true,
@@ -430,22 +431,25 @@ fn the_remove_row_clears_the_cidr_field() {
         vec!["192.168.1.10/24".to_string()],
         "the address that is about to go is still reported"
     );
+    assert!(editor.remove_ipv4_label().contains("Undo"));
+    editor.remove_ipv4();
+    assert_eq!(editor.cidr, editor.original_cidr);
 }
 
 #[test]
-fn interface_editor_field_reaches_save_and_clamps_at_both_ends() {
+fn interface_editor_field_reaches_save_and_wraps_at_both_ends() {
     for offline in [false, true] {
         let fields = editor_fields(offline, true);
         for pair in fields.windows(2) {
             assert_eq!(next_editor_field(pair[0], offline, true), pair[1]);
             assert_eq!(previous_editor_field(pair[1], offline, true), pair[0]);
         }
-        assert_eq!(previous_editor_field(fields[0], offline, true), fields[0]);
         let last = *fields.last().unwrap();
-        assert_eq!(next_editor_field(last, offline, true), last);
+        assert_eq!(previous_editor_field(fields[0], offline, true), last);
+        assert_eq!(next_editor_field(last, offline, true), fields[0]);
     }
     assert_eq!(
-        next_editor_field(InterfaceEditorField::Save, false, true),
+        previous_editor_field(InterfaceEditorField::Managed, false, true),
         InterfaceEditorField::Save
     );
     assert_eq!(
@@ -725,10 +729,9 @@ async fn mac_controls_require_management_and_switching_it_off_clears_the_mac() {
         app.interface_ui.editor.as_ref().unwrap().mac_address.len(),
         16
     );
-    handle_editor_key(&mut app, KeyCode::Up, &client).await;
-    handle_editor_key(&mut app, KeyCode::Up, &client).await;
-    handle_editor_key(&mut app, KeyCode::Up, &client).await;
-    handle_editor_key(&mut app, KeyCode::Up, &client).await;
+    for _ in 0..7 {
+        handle_editor_key(&mut app, KeyCode::Up, &client).await;
+    }
     assert_eq!(
         app.interface_ui.editor.as_ref().unwrap().field,
         InterfaceEditorField::Managed

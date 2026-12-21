@@ -217,7 +217,10 @@ async fn handle_router_recovery_action(app: &mut TuiApp, client: &ApiClient) {
                 }
                 Ok(response) => app.push_message(
                     LogLevel::Error,
-                    format!("Unexpected recovery response: {response:?}"),
+                    format!(
+                        "Unexpected recovery response: {}",
+                        crate::tui::api::describe(&response)
+                    ),
                 ),
                 Err(error) => app.push_message(LogLevel::Error, error.to_string()),
             }
@@ -260,7 +263,10 @@ async fn handle_router_recovery_action(app: &mut TuiApp, client: &ApiClient) {
         ),
         Ok(response) => app.push_message(
             LogLevel::Error,
-            format!("Unexpected recovery status response: {response:?}"),
+            format!(
+                "Unexpected recovery status response: {}",
+                crate::tui::api::describe(&response)
+            ),
         ),
         Err(error) => app.push_message(LogLevel::Error, error.to_string()),
     }
@@ -320,7 +326,10 @@ async fn load_router_status(app: &mut TuiApp, client: &ApiClient) -> bool {
         Ok(response) => {
             app.push_message(
                 LogLevel::Error,
-                format!("Unexpected response: {response:?}"),
+                format!(
+                    "Unexpected response: {}",
+                    crate::tui::api::describe(&response)
+                ),
             );
             app.router.topology.loaded = false;
             app.router.plan = None;
@@ -383,7 +392,10 @@ pub(crate) async fn load_router_data(app: &mut TuiApp, client: &ApiClient) {
             Ok(response) => {
                 app.push_message(
                     LogLevel::Error,
-                    format!("Could not load saved routes: {response:?}"),
+                    format!(
+                        "Could not load saved routes: {}",
+                        crate::tui::api::describe(&response)
+                    ),
                 );
                 app.router.topology.loaded = false;
                 return;
@@ -446,7 +458,10 @@ pub(crate) async fn load_router_data(app: &mut TuiApp, client: &ApiClient) {
         Ok(response) => {
             app.push_message(
                 LogLevel::Error,
-                format!("Could not inspect router intent: {response:?}"),
+                format!(
+                    "Could not inspect router intent: {}",
+                    crate::tui::api::describe(&response)
+                ),
             );
             app.router.plan = None;
             return;
@@ -473,7 +488,10 @@ pub(crate) async fn load_router_data(app: &mut TuiApp, client: &ApiClient) {
         Ok(response) => {
             app.push_message(
                 LogLevel::Error,
-                format!("Unexpected response: {response:?}"),
+                format!(
+                    "Unexpected response: {}",
+                    crate::tui::api::describe(&response)
+                ),
             );
             app.router.plan = None;
         }

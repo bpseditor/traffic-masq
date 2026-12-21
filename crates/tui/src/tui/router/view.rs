@@ -96,25 +96,25 @@ pub(crate) fn render_router(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mu
     let mut status_lines = vec![Line::from(vec![
         Span::styled("Ready: ", Style::default().fg(theme::MUTED)),
         Span::styled(
-            format!("{:<6}", router.ready),
+            if router.ready { "yes" } else { "no" },
             Style::default().fg(if router.ready {
                 theme::GOOD
             } else {
                 theme::WARN
             }),
         ),
-        Span::raw(" | "),
+        Span::styled(" · ", Style::default().fg(theme::MUTED)),
         Span::styled("Routing: ", Style::default().fg(theme::MUTED)),
         Span::styled(
-            format!("{:<6}", router.enabled),
+            if router.enabled { "on" } else { "off" },
             Style::default().fg(if router.enabled {
                 theme::GOOD
             } else {
                 theme::MUTED
             }),
         ),
-        Span::raw(" | "),
-        Span::styled("Coordinator: ", Style::default().fg(theme::MUTED)),
+        Span::styled(" · ", Style::default().fg(theme::MUTED)),
+        Span::styled("Pending change: ", Style::default().fg(theme::MUTED)),
         Span::styled(
             router
                 .coordinator_status
@@ -130,9 +130,9 @@ pub(crate) fn render_router(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mu
         .and_then(row_config)
         .and_then(|route| route.output_interface)
     {
-        status_lines.push(Line::from(super::super::interface_status::describe(
-            app, &name,
-        )));
+        status_lines.push(super::super::interface_status::described_line(
+            app, "Selected", &name,
+        ));
     }
     if let Some(plan) = &router.plan {
         status_lines.push(Line::from(vec![
@@ -141,7 +141,7 @@ pub(crate) fn render_router(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mu
                 summarize_uplink(&plan.dataplane.target),
                 Style::default().fg(theme::TEXT),
             ),
-            Span::raw(" | "),
+            Span::styled(" · ", Style::default().fg(theme::MUTED)),
             Span::styled("Forwarding: ", Style::default().fg(theme::MUTED)),
             Span::styled(
                 format_forwarding_status(&plan.dataplane),
@@ -217,7 +217,7 @@ pub(crate) fn render_router(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mu
     status_lines.insert(
         1,
         Line::from(format!(
-            "Saved rev: {} | Last applied: {}",
+            "Saved revision {} · applied {}",
             router
                 .desired_revision
                 .or(router.editor_revision)
@@ -256,16 +256,12 @@ pub(crate) fn render_router(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mu
         ])
         .split(area);
 
-    let status_block = panel("Router Status");
+    let status_block = panel("Status");
     let status_inner = status_block.inner(chunks[0]);
     frame.render_widget(status_block, chunks[0]);
     frame.render_widget(Paragraph::new(status_lines), status_inner);
 
-    let table_title = match router.focus {
-        RouterFocus::RouteTable => "Routes | n: share via selected interface; Tab: actions",
-        RouterFocus::Actions => "Routes [Esc/Tab: focus table]",
-    };
-    let table_block = panel(table_title);
+    let table_block = panel("Routes");
     let table_inner = table_block.inner(chunks[1]);
     frame.render_widget(table_block, chunks[1]);
 
@@ -288,8 +284,8 @@ pub(crate) fn render_router(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mu
                 route
                     .gateway
                     .map_or("direct".into(), |gateway| gateway.to_string()),
-                route.output_interface.unwrap_or_else(|| "-".into()),
-                route.metric.map_or("-".into(), |metric| metric.to_string()),
+                route.output_interface.unwrap_or_else(|| "—".into()),
+                route.metric.map_or("—".into(), |metric| metric.to_string()),
                 match route.table {
                     254 if area.width < 100 => "main".into(),
                     254 => "main (254)".into(),
@@ -352,13 +348,8 @@ pub(crate) fn render_router(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mu
         {
             let is_selected = index == router.selected_route;
             let marker = if is_selected { "▶" } else { " " };
-            let mut style = if row.configured.is_none() {
-                Style::default().fg(theme::WARN)
-            } else if is_selected {
-                Style::default().fg(theme::ACCENT)
-            } else {
-                Style::default()
-            };
+            // The Owner column says whose route it is; an external one is normal.
+            let mut style = Style::default();
             if is_selected && router.focus == RouterFocus::RouteTable {
                 style = crate::tui::layout::selected_row().patch(style);
             }
@@ -408,7 +399,7 @@ pub(crate) fn render_router(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mu
         );
     }
 
-    let actions_block = panel("Actions | Arrows: move; Enter: activate; Esc/Tab: routes");
+    let actions_block = panel("Actions");
     let actions_inner = actions_block.inner(chunks[2]);
     frame.render_widget(actions_block, chunks[2]);
 
@@ -446,7 +437,7 @@ pub(super) fn health_report_details(health: &RouterHealthReport) -> Vec<(&'stati
         details.push(("dhcp", detail.clone()));
     }
     if let Some(detail) = &health.uplink_dhcp {
-        details.push(("uplink DHCP", format!("{detail:?}")));
+        details.push(("uplink DHCP", detail.to_string()));
     }
     if let Some(detail) = &health.dataplane {
         details.push(("dataplane", detail.clone()));
@@ -462,7 +453,7 @@ pub(super) fn recovery_notice_summary(notice: &RouterRecoveryNotice) -> Vec<Stri
     }];
     if let Some(progress) = &notice.recovery_progress {
         lines.push(format!(
-            "Recovery: {:?}, attempts {}/{}; {}",
+            "Recovery: {}, attempts {}/{}; {}",
             progress.failure_kind,
             progress.attempts,
             progress.max_attempts,
@@ -499,7 +490,7 @@ pub(super) fn recovery_notice_text(
     )];
     if let Some(progress) = &notice.recovery_progress {
         lines.push(format!(
-            "Recovery: {:?}, attempts {}/{}; {}",
+            "Recovery: {}, attempts {}/{}; {}",
             progress.failure_kind,
             progress.attempts,
             progress.max_attempts,

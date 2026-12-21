@@ -4,6 +4,30 @@ use crate::tui::{
     input, layout,
 };
 
+fn band_label(band: traffic_masq_protocol::WifiBand) -> &'static str {
+    match band {
+        traffic_masq_protocol::WifiBand::Ghz2 => "2.4 GHz",
+        traffic_masq_protocol::WifiBand::Ghz5 => "5 GHz",
+    }
+}
+
+fn width_label(width: traffic_masq_protocol::WifiChannelWidth) -> &'static str {
+    use traffic_masq_protocol::WifiChannelWidth as Width;
+    match width {
+        Width::Ht20 => "20 MHz",
+        Width::Ht40 => "40 MHz",
+        Width::Vht80 => "80 MHz",
+    }
+}
+
+fn on_off(value: bool) -> &'static str {
+    if value {
+        "on"
+    } else {
+        "off"
+    }
+}
+
 pub(crate) fn render_wifi_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiApp) {
     if let Some(dialog) = discard_confirmation(app) {
         dialog.render(
@@ -107,10 +131,11 @@ pub(crate) fn render_wifi_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app
     let mut lines = if editor.profile_mode {
         Vec::new()
     } else {
-        vec![Line::from(crate::tui::interface_status::describe(
+        vec![crate::tui::interface_status::described_line(
             app,
+            "Device",
             &editor.interface,
-        ))]
+        )]
     };
     if let Some(parent) = &editor.concurrent_parent {
         lines.push(Line::from(format!(
@@ -163,7 +188,7 @@ pub(crate) fn render_wifi_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app
             },
             editor.country_code.clone(),
         ),
-        (WifiField::Band, "Band", settings.band.to_string()),
+        (WifiField::Band, "Band", band_label(settings.band).into()),
         (
             WifiField::Channel,
             "Channel",
@@ -176,17 +201,17 @@ pub(crate) fn render_wifi_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app
         (
             WifiField::ChannelWidth,
             "Width",
-            format!("{:?}", settings.channel_width),
+            width_label(settings.channel_width).into(),
         ),
         (
             WifiField::Hidden,
             "Hidden SSID",
-            settings.hidden.to_string(),
+            on_off(settings.hidden).into(),
         ),
         (
             WifiField::ClientIsolation,
             "Isolation",
-            settings.client_isolation.to_string(),
+            on_off(settings.client_isolation).into(),
         ),
         (
             WifiField::MaxStations,
@@ -272,9 +297,9 @@ pub(crate) fn render_wifi_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app
     let block = panel(&format!(
         "{} on {}{}",
         if editor.profile_mode {
-            format!("AP profile {}", editor.profile_id)
+            format!("Wi-Fi · AP profile {}", editor.profile_id)
         } else {
-            "Access point".to_string()
+            "Wi-Fi · Access point".to_string()
         },
         editor.interface,
         if editor.dirty { " *" } else { "" }
@@ -296,7 +321,10 @@ pub(crate) fn render_wifi_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app
         layout::focused_lines_offset(&lines, body_height)
     };
     frame.render_widget(
-        Paragraph::new(lines.into_iter().skip(offset).collect::<Vec<_>>()),
+        Paragraph::new(layout::highlight_focus(
+            lines.into_iter().skip(offset).collect(),
+            inner.width,
+        )),
         Rect::new(inner.x, inner.y, inner.width, body_height),
     );
     let warning = if quick.is_some() {
@@ -321,12 +349,14 @@ pub(crate) fn render_wifi_editor(frame: &mut ratatui::Frame<'_>, area: Rect, app
                 "Apply is tentative; confirm before the rollback timer expires."
             }),
             Line::from(if quick.is_some() {
-                "Enter: next   ↑/↓: move   F4: advanced settings   Esc: back"
+                "F4: advanced settings"
+            } else if editor.field == WifiField::MaxStations {
+                "+/-: change the limit"
             } else {
-                "↑/↓: scroll fields | Enter/Space: choose | +/-: client limit"
+                ""
             }),
         ])
-        .style(Style::default().fg(theme::WARN)),
+        .style(Style::default().fg(theme::MUTED)),
         Rect::new(
             inner.x,
             inner.y + body_height,
@@ -728,9 +758,7 @@ async fn apply_ap_editor(app: &mut TuiApp, client: &ApiClient) {
             app.wifi_ui.wifi_editor = None;
             app.screen = Screen::PendingChange;
         }
-        Ok(Response::WifiError { detail }) => {
-            app.push_message(LogLevel::Error, format!("{detail:?}"))
-        }
+        Ok(Response::WifiError { detail }) => app.push_message(LogLevel::Error, detail.to_string()),
         Ok(response) => report_unexpected(app, response),
         Err(error) => app.push_message(LogLevel::Error, error.to_string()),
     }
@@ -785,7 +813,7 @@ async fn save_ap_profile(app: &mut TuiApp, client: &ApiClient) -> bool {
             true
         }
         Ok(Response::WifiError { detail }) => {
-            app.push_message(LogLevel::Error, format!("{detail:?}"));
+            app.push_message(LogLevel::Error, detail.to_string());
             false
         }
         Ok(response) => {
@@ -859,24 +887,26 @@ pub(super) fn radio_review_lines(
             settings.country_code.as_deref().unwrap_or("unset")
         ),
         format!(
-            "Radio: {} → {} / channel {} / {:?}",
+            "Radio: {} → {} / channel {} / {}",
             previous(before.map(|spec| format!(
-                "{} / channel {} / {:?}",
-                spec.band, spec.channel, spec.channel_width
+                "{} / channel {} / {}",
+                band_label(spec.band),
+                spec.channel,
+                width_label(spec.channel_width)
             ))),
-            settings.band,
+            band_label(settings.band),
             settings.channel,
-            settings.channel_width
+            width_label(settings.channel_width)
         ),
         format!(
             "Hidden SSID: {} → {}",
-            previous(before.map(|spec| spec.hidden.to_string())),
-            settings.hidden
+            previous(before.map(|spec| on_off(spec.hidden).to_owned())),
+            on_off(settings.hidden)
         ),
         format!(
             "Client isolation: {} → {}",
-            previous(before.map(|spec| spec.client_isolation.to_string())),
-            settings.client_isolation
+            previous(before.map(|spec| on_off(spec.client_isolation).to_owned())),
+            on_off(settings.client_isolation)
         ),
         format!(
             "Max clients: {} → {}",

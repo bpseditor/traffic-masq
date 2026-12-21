@@ -384,7 +384,7 @@ impl WifiProfilesMenuAction {
 
     pub(crate) fn description(self, count_desc: &str) -> String {
         match self {
-            Self::Management => format!("Manage existing saved profiles ({count_desc})"),
+            Self::Management => format!("Connect, edit or delete: {count_desc}"),
             Self::CreateNew => "Configure and add a new wireless profile".to_string(),
         }
     }
@@ -725,12 +725,9 @@ fn actions(role: WifiRole) -> &'static [(PrimaryAction, &'static str)] {
 
 fn selected_style(selected: bool) -> Style {
     if selected {
-        Style::default()
-            .fg(theme::SELECTED_FG)
-            .bg(theme::SELECTED_BG)
-            .add_modifier(Modifier::BOLD)
+        crate::tui::layout::selected_row()
     } else {
-        Style::default().fg(theme::TEXT)
+        Style::default()
     }
 }
 
@@ -923,14 +920,13 @@ pub(crate) fn render_wifi(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut 
                     role_label(row.role),
                     describe_row_state(row)
                 );
-                if active {
-                    Line::styled(text, super::layout::selected_row())
-                } else {
-                    Line::from(text)
-                }
+                Line::from(text)
             });
         frame.render_widget(
-            Paragraph::new(std::iter::once(header).chain(rows).collect::<Vec<_>>()),
+            Paragraph::new(crate::tui::layout::highlight_focus(
+                std::iter::once(header).chain(rows).collect(),
+                list.width,
+            )),
             list,
         );
         app.ui.list_area = Some(Rect::new(
@@ -1320,10 +1316,10 @@ async fn request_simple(app: &mut TuiApp, client: &ApiClient, request: Request, 
             load_wifi_data(app, client).await;
         }
         Ok(Response::WifiError { detail }) => {
-            app.push_message(LogLevel::Error, format!("{detail:?}"));
+            app.push_message(LogLevel::Error, detail.to_string());
         }
         Ok(Response::WifiClientError { detail }) => {
-            app.push_message(LogLevel::Error, format!("{detail:?}"));
+            app.push_message(LogLevel::Error, detail.to_string());
         }
         Ok(response) => report_unexpected(app, response),
         Err(error) => app.push_message(LogLevel::Error, error.to_string()),
@@ -1360,7 +1356,7 @@ async fn start_scan(app: &mut TuiApp, client: &ApiClient, interface: String) {
             app.screen = Screen::WifiScan;
         }
         Ok(Response::WifiClientError { detail }) => {
-            app.push_message(LogLevel::Error, format!("{detail:?}"))
+            app.push_message(LogLevel::Error, detail.to_string())
         }
         Ok(response) => report_unexpected(app, response),
         Err(error) => app.push_message(LogLevel::Error, error.to_string()),
@@ -1402,7 +1398,10 @@ pub(crate) async fn load_wifi_data(app: &mut TuiApp, client: &ApiClient) {
         }
         result => {
             // Retain selection and editors if observation or transport failed.
-            app.wifi.error = Some(format!("Wi-Fi inventory unavailable: {result:?}"));
+            app.wifi.error = Some(format!(
+                "Wi-Fi inventory unavailable: {}",
+                crate::tui::api::describe_result(&result)
+            ));
         }
     }
 }
@@ -1672,7 +1671,10 @@ fn describe_health(
 fn report_unexpected(app: &mut TuiApp, response: Response) {
     app.push_message(
         LogLevel::Error,
-        format!("Unexpected response: {response:?}"),
+        format!(
+            "Unexpected response: {}",
+            crate::tui::api::describe(&response)
+        ),
     );
 }
 

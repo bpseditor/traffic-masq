@@ -53,6 +53,7 @@ pub(crate) fn render_router_pending(frame: &mut ratatui::Frame<'_>, area: Rect, 
     }
     let interface_lines =
         super::super::interface_status::router_lines(app, &[&app.router.proposed_router_config]);
+    let contact = super::super::pending_outcome::router_contact(app);
     let Some(view) = app.router_ui.router_pending.as_mut() else {
         return;
     };
@@ -64,7 +65,7 @@ pub(crate) fn render_router_pending(frame: &mut ratatui::Frame<'_>, area: Rect, 
         (remaining as f64 / timeout as f64).clamp(0.0, 1.0)
     });
 
-    let gauge_color = match remaining {
+    let gauge_color = match remaining.filter(|_| contact) {
         Some(remaining) if remaining > timeout / 2 => theme::GOOD,
         Some(remaining) if remaining > timeout / 4 => theme::WARN,
         Some(_) => theme::BAD,
@@ -76,6 +77,7 @@ pub(crate) fn render_router_pending(frame: &mut ratatui::Frame<'_>, area: Rect, 
         detail_lines.push(Line::from(
             "Commit outcome unknown. Changes and rollback are blocked.",
         ));
+        detail_lines.push(Line::from("Repair storage access and restart the daemon."));
     }
     if let Some(recovery) = &view.recovery {
         for (index, text) in recovery_notice_text(recovery, None).into_iter().enumerate() {
@@ -94,12 +96,12 @@ pub(crate) fn render_router_pending(frame: &mut ratatui::Frame<'_>, area: Rect, 
         detail_lines.extend(failures.iter().cloned().map(Line::from));
     } else {
         detail_lines.push(Line::styled(
-            format!("Pending transaction: {}", view.token),
-            Style::default()
-                .fg(theme::ACCENT)
-                .add_modifier(Modifier::BOLD),
+            format!("Change ID: {}", view.token),
+            Style::default().fg(theme::MUTED),
         ));
-        detail_lines.push(Line::from(if let Some(remaining) = remaining {
+        detail_lines.push(Line::from(if !contact {
+            super::super::pending_outcome::NO_CONTACT.to_owned()
+        } else if let Some(remaining) = remaining {
             format!("Applied temporarily — awaiting confirmation. Rollback in {remaining}s")
         } else {
             "Applied temporarily — awaiting confirmation. Rollback deadline unavailable".to_owned()
@@ -127,7 +129,7 @@ pub(crate) fn render_router_pending(frame: &mut ratatui::Frame<'_>, area: Rect, 
     detail_lines.extend(interface_lines);
 
     let block = panel(if recovery_required {
-        "Router rollback recovery"
+        "Route · Recovery"
     } else {
         "Route · Confirmation"
     });
@@ -157,6 +159,8 @@ pub(crate) fn render_router_pending(frame: &mut ratatui::Frame<'_>, area: Rect, 
         .label(Span::styled(
             if recovery_required {
                 "recovery required".to_owned()
+            } else if !contact {
+                "unverified".to_owned()
             } else if let Some(remaining) = remaining {
                 format!("{remaining}s")
             } else {
@@ -178,109 +182,41 @@ pub(crate) fn render_router_pending(frame: &mut ratatui::Frame<'_>, area: Rect, 
         chunks[1],
     );
 
-    let action_lines = if view.commit_indeterminate() {
-        vec![
-            Line::from("Repair storage access and restart the daemon"),
-            Line::from("[Back] (Esc)"),
-        ]
-    } else if recovery_required {
-        vec![
-            Line::styled(
-                "[Retry rollback]  retry recovery (Enter)",
-                Style::default()
-                    .fg(theme::SELECTED_FG)
-                    .bg(theme::WARN)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Line::styled(
-                "[Back]  leave recovery pending (Esc)",
-                Style::default().fg(theme::MUTED),
-            ),
-            Line::styled(
-                "[Force cancel] (c)    PgUp/PgDn: diagnostics",
-                Style::default().fg(theme::MUTED),
-            ),
-        ]
-    } else {
-        vec![
-            Line::styled(
-                format!(
-                    "{}[Confirm changes] (Enter)",
-                    if app.confirmation.pending_focus == 0 {
-                        "▶ "
-                    } else {
-                        "  "
-                    }
-                ),
-                Style::default()
-                    .fg(theme::SELECTED_FG)
-                    .bg(theme::GOOD)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Line::styled(
-                format!(
-                    "{}[Roll back now] (Enter)",
-                    if app.confirmation.pending_focus == 1 {
-                        "▶ "
-                    } else {
-                        "  "
-                    }
-                ),
-                Style::default()
-                    .fg(theme::SELECTED_FG)
-                    .bg(theme::WARN)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Line::styled(
-                "r: cancel changes now   Tab: choose   Esc: leave timer running",
-                Style::default().fg(theme::MUTED),
-            ),
-        ]
-    };
+    use crate::tui::layout::ActionBar;
+    let controls = chunks[2];
     if view.commit_indeterminate() {
-        app.ui.buttons.push((
-            Rect::new(chunks[2].x, chunks[2].y.saturating_add(1), 6, 1),
-            1,
-        ));
+        ActionBar::mapped(controls.width, [(1, "Back")]).render(
+            frame,
+            controls,
+            &mut app.ui,
+            Some(1),
+            &[],
+        );
     } else if recovery_required {
-        app.ui.buttons.push((
-            Rect::new(chunks[2].x, chunks[2].y + 2, 14, 1).intersection(chunks[2]),
-            3,
-        ));
-        app.ui.buttons.push((
-            Rect::new(chunks[2].x, chunks[2].y, "[Retry rollback]".len() as u16, 1),
-            0,
-        ));
-        app.ui.buttons.push((
-            Rect::new(
-                chunks[2].x,
-                chunks[2].y.saturating_add(1),
-                "[Back]".len() as u16,
-                1,
-            ),
-            1,
-        ));
+        ActionBar::mapped(
+            controls.width,
+            [
+                (0, "Retry rollback"),
+                (1, "Back (transaction stays pending)"),
+                (3, "Force cancel (c)"),
+            ],
+        )
+        .inline()
+        .render(
+            frame,
+            controls,
+            &mut app.ui,
+            Some(app.confirmation.pending_focus),
+            &[3],
+        );
     } else {
-        app.ui.buttons.push((
-            Rect::new(
-                chunks[2].x,
-                chunks[2].y,
-                ("[Confirm changes]".len() + 2) as u16,
-                1,
-            ),
-            0,
-        ));
-        app.ui.buttons.push((
-            Rect::new(
-                chunks[2].x,
-                chunks[2].y.saturating_add(1),
-                ("[Roll back now]".len() + 2) as u16,
-                1,
-            ),
-            1,
-        ));
+        crate::tui::layout::render_confirmation_actions(
+            frame,
+            controls,
+            &mut app.ui,
+            app.confirmation.pending_focus,
+        );
     }
-    frame.render_widget(Paragraph::new(action_lines), chunks[2]);
 }
 
 pub(super) fn router_pending_seconds_remaining(
@@ -384,11 +320,17 @@ pub(crate) async fn finish_router_pending(
     }
     let token = pending.token.clone();
     let request = if final_pass {
-        Request::ForceCancelRouter { token }
+        Request::ForceCancelRouter {
+            token: token.clone(),
+        }
     } else if commit {
-        Request::RouterCommit { token }
+        Request::RouterCommit {
+            token: token.clone(),
+        }
     } else {
-        Request::RouterRollback { token }
+        Request::RouterRollback {
+            token: token.clone(),
+        }
     };
 
     match client.request(&request).await {
@@ -398,6 +340,7 @@ pub(crate) async fn finish_router_pending(
                 format!("Router changes applied and saved (revision {revision})"),
             );
             app.router_ui.router_pending = None;
+            super::super::pending_outcome::settle(app, &token);
             return_after_transaction(app, client).await;
         }
         Ok(Response::RouterCancelled {
@@ -421,11 +364,13 @@ pub(crate) async fn finish_router_pending(
                 app.push_message(LogLevel::Info, "Router change cancelled and restored");
             }
             app.router_ui.router_pending = None;
+            super::super::pending_outcome::settle(app, &token);
             return_after_transaction(app, client).await;
         }
         Ok(Response::RouterRolledBack) if !commit => {
             app.push_message(LogLevel::Info, "Router transaction rolled back");
             app.router_ui.router_pending = None;
+            super::super::pending_outcome::settle(app, &token);
             return_after_transaction(app, client).await;
         }
         Ok(Response::RouterError { detail }) => {
@@ -458,7 +403,10 @@ pub(crate) async fn finish_router_pending(
         Ok(response) => {
             app.push_message(
                 LogLevel::Error,
-                format!("Unexpected response: {response:?}"),
+                format!(
+                    "Unexpected response: {}",
+                    crate::tui::api::describe(&response)
+                ),
             );
         }
         Err(error) => {

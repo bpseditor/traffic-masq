@@ -51,7 +51,7 @@ fn uplink_dhcp_render_shows_status_details_and_separates_server_terminology() {
             .iter()
             .map(|cell| cell.symbol())
             .collect::<String>();
-        assert!(rendered.contains("DHCP Client"));
+        assert!(rendered.contains("DHCP client"));
         assert!(rendered.contains("separate from the DHCP server"));
         assert!(rendered.contains(label));
         assert!(rendered.contains("192.0.2.42"));

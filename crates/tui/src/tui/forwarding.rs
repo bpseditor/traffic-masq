@@ -256,7 +256,7 @@ fn start_editor(
         };
         (from, to)
     } else {
-        preferred_new_connection_endpoints(app, &interfaces, egress.as_deref())
+        preferred_new_connection_endpoints(app, &interfaces, egress.as_deref(), &rules)
     };
     let to = rule
         .and_then(|rule| interfaces.iter().position(|name| name == &rule.to))
@@ -290,7 +290,7 @@ fn start_editor(
     app.screen = Screen::Forwarding;
 }
 
-fn default_egress(app: &TuiApp, interfaces: &[String]) -> Option<usize> {
+pub(super) fn default_egress(app: &TuiApp, interfaces: &[String]) -> Option<usize> {
     app.dashboard
         .routes
         .as_ref()
@@ -321,6 +321,7 @@ fn preferred_new_connection_endpoints(
     app: &TuiApp,
     interfaces: &[String],
     explicit_egress: Option<&str>,
+    rules: &[ForwardingConfig],
 ) -> (usize, usize) {
     let fallback_to = usize::from(interfaces.len() > 1);
     let to = explicit_egress
@@ -328,14 +329,17 @@ fn preferred_new_connection_endpoints(
         .or_else(|| default_egress(app, interfaces))
         .unwrap_or(fallback_to);
 
-    let from = interfaces
-        .iter()
-        .enumerate()
-        .find(|(index, name)| {
+    let outputs = || {
+        interfaces.iter().enumerate().filter(|(index, name)| {
             *index != to
                 && app.dashboard.managed.get(*name).copied().unwrap_or(false)
                 && app.dashboard.roles.get(*name) == Some(&InterfaceRole::Output)
         })
+    };
+    // Offer a LAN without sharing first instead of repeating an existing rule.
+    let from = outputs()
+        .find(|(_, name)| !rules.iter().any(|rule| &rule.from == *name))
+        .or_else(|| outputs().next())
         .map(|(index, _)| index)
         .or_else(|| {
             app.dashboard.interfaces.iter().find_map(|status| {
@@ -424,7 +428,7 @@ fn sharing_notices(app: &TuiApp) -> Vec<Line<'static>> {
     }
     if let Some(reason) = &app.router.health.uplink_dhcp {
         lines.push(Line::styled(
-            format!("Upstream DHCP: {reason:?}"),
+            format!("Upstream DHCP: {reason}"),
             Style::default().fg(theme::WARN),
         ));
     }
@@ -525,10 +529,10 @@ pub(crate) fn render_list(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut 
                     .style(interface_style(from_missing)),
                 Cell::from(super::interface_status::cell(app, &rule.to))
                     .style(interface_style(to_missing)),
-                Cell::from(if rule.masquerade { "On" } else { "Off" }),
+                Cell::from(if rule.masquerade { "on" } else { "off" }),
                 Cell::from(
                     rule.source_subnet
-                        .map_or("Any".into(), |subnet| subnet.to_string()),
+                        .map_or("any".into(), |subnet| subnet.to_string()),
                 ),
                 Cell::from(status).style(interface_style(from_missing || to_missing)),
             ])
@@ -577,7 +581,7 @@ pub(crate) fn render_list(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut 
             app.ui.list_area.unwrap(),
         );
     }
-    let block = panel("Sharing actions");
+    let block = panel("Actions");
     let inner = block.inner(chunks[2]);
     frame.render_widget(block, chunks[2]);
     let selected = app
@@ -681,7 +685,10 @@ async fn diagnose(app: &mut TuiApp, client: &ApiClient) {
     let selected = displayed_rules(&app.router)
         .and_then(|rules| rules.get(app.router.selected_connection).cloned());
     let Some(rule) = selected else {
-        app.message = Some("Select an Internet sharing connection to diagnose".into());
+        app.show_message(
+            LogLevel::Warn,
+            "Select an Internet sharing connection to diagnose",
+        );
         return;
     };
     let response = client
@@ -707,7 +714,7 @@ async fn diagnose(app: &mut TuiApp, client: &ApiClient) {
         Ok(_) => "Sharing diagnostics unavailable: unexpected daemon response".into(),
         Err(error) => format!("Sharing diagnostics unavailable: {error}"),
     };
-    app.message = Some(text);
+    app.show_message(LogLevel::Info, text);
     app.message_open = true;
     app.message_scroll = 0;
 }
@@ -737,9 +744,9 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
         return;
     };
     let block = panel(if editor.editing.is_some() {
-        "Edit sharing connection"
+        "Route · Edit sharing"
     } else {
-        "Add sharing connection"
+        "Route · Add sharing"
     });
     let review_label = if editor.field == Field::Source {
         "Review all changes"
@@ -782,11 +789,9 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
         let style = if editor.error_field == Some(field) {
             Style::default().fg(theme::BAD)
         } else if selected {
-            Style::default()
-                .fg(theme::SELECTED_FG)
-                .bg(theme::SELECTED_BG)
+            super::layout::selected_row()
         } else {
-            Style::default().fg(theme::TEXT)
+            Style::default()
         };
         let label = match field {
             Field::From => format!(
@@ -801,18 +806,11 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
                 "Masquerade: {}",
                 if editor.masquerade { "on" } else { "off" }
             ),
-            Field::Advanced => format!(
-                "Advanced: {}",
-                if editor.advanced {
-                    "expanded"
-                } else {
-                    "collapsed"
-                }
-            ),
+            Field::Advanced => format!("Advanced {}", if editor.advanced { "▾" } else { "▸" }),
             Field::Source => format!(
                 "Source subnet: {}",
                 if editor.source.is_empty() {
-                    "Any (empty)"
+                    "any"
                 } else {
                     &editor.source
                 }
@@ -838,7 +836,12 @@ pub(crate) fn render(frame: &mut ratatui::Frame<'_>, area: Rect, app: &mut TuiAp
                 style,
             ));
         }
-        lines.extend(wrap_lines(row, inner.width));
+        let row = wrap_lines(row, inner.width);
+        lines.extend(if selected {
+            super::layout::focus_rows(row, inner.width)
+        } else {
+            row
+        });
         if editor.error_field == Some(field) {
             if let Some(error) = &editor.error {
                 lines.extend(wrap_lines(

@@ -55,6 +55,8 @@ The TUI serves as the primary operational console for the `traffic-masq` network
 | [`router_settings.rs`](router_settings.rs) | Physical uplink and global VPN chain editor feeding the shared router draft/plan. | `Editor` |
 | [`connections.rs`](connections.rs) | Named HTTPS destinations; endpoint and CA-scoped session caches remain separate. | `SavedConnection` |
 | [`logs.rs`](logs.rs) | Circular log buffer (`LOG_HISTORY_LEN = 500`) persisted per endpoint through `SessionStore`, severity levels (`Info`, `Warn`, `Error`), Ctrl+G popup viewer, log export. | `LogEntry`, `LogLevel`, `LogFocus`, `render_log` |
+| [`pending_outcome.rs`](pending_outcome.rs) | Header countdown on every screen and the result of changes that stop pending without this client settling them. Reports "not saved" only when the saved revision is unchanged. Ignores router transactions that never asked for confirmation, such as daemon repair. | `Tracker`, `observe`, `settle`, `header_label` |
+| [`router_topology/diagram.rs`](router_topology/diagram.rs) | Boxed LAN-to-exit diagram for the expanded Topology pane; the narrow side panel keeps the text view. | `lines` |
 
 Client log history is stored in `$XDG_STATE_HOME/traffic-masq/client` (or `~/.local/state/traffic-masq/client`) using the same endpoint identity and private permissions as session preferences. Direct mode has a separate history. Logs survive credential expiration and logout. Dirty history is atomically saved on the blocking pool between UI operations and on loop exit, including error exits; clearing the log persists too. History retains up to 500 entries with a separate 4 MiB file limit; credential and preference files keep their 16 KiB limit. Storage failures appear in the client log and retry on the next new message.
 
@@ -85,7 +87,8 @@ In a terminal application, performing long-running network operations directly i
 1. **Non-blocking Polling Loop:** While awaiting a future (e.g. an API request or background status poll), `drive_ui` sleeps in 50ms intervals using `tokio::select!`.
 2. **Snapshot-Based Progress Rendering:** On each 50ms tick, if an operation takes longer than 500ms, `render_operation_snapshot` draws a subtle progress banner:
    - Cancellable reads: `"Refreshing Xs. Displayed data may be stale; input interrupts refresh"`
-   - Writes kept alive by the client: `"Applying changes Xs; Esc / click status: request cancel; Q: exit after result"`. Only eligible transactional requests accept the cancellation signal.
+   - Transactional applies: `"Applying changes Xs; Esc / click status: request cancel; Q: exit after result"`. Shown only while a cancellable request is in flight (`ApiClient::applying`).
+   - Everything else kept alive by the client, such as a scan, sign-in or confirmation: `"Waiting for the daemon Xs. Q: exit after result"`.
 3. **Refresh Interruption and Explicit Cancellation:**
    - **Reads/Refreshes (`cancellable = true`):** If the user presses any key during a background refresh, the future is dropped immediately, returning the input event so the operator's action is processed without latency.
    - **Mutations/Applies (`cancellable = false`):** The TUI keeps network requests alive and never retries them automatically. During transactional apply or router repair, Esc or clicking the progress status requests explicit daemon-owned cancellation; the display waits for verified compensation or inspectable recovery. Confirmation, rollback and immediate commands finish normally. Ctrl+C queues an exit until the response arrives. Long requests have a 145-second client deadline and a server deadline covering convergence plus compensation. Admitted operations can continue beyond either deadline; a timeout leaves the outcome unknown and requires inspecting pending/current state. The UI permits pressing `q` to queue an exit after the response arrives, and isolates other actions while the request runs.
@@ -93,8 +96,10 @@ In a terminal application, performing long-running network operations directly i
 
 ### 3.2. Commit-Confirm & Immediate Mutation Flows
 
-Interface labels show current `UP`/`DOWN`, `traffic-masq:on/off/?`, and configuration
-readiness or pending/recovery phase. `UP` is the observed administrative flag;
+Interface labels show current `UP`/`NO LINK`/`DOWN`, `traffic-masq:on/off/?`, and configuration
+readiness or pending/recovery phase. Take them from `NetworkInterfaceView::link_state`, not from
+`is_up`: `NO LINK` is an enabled interface without carrier. An older daemon does not report
+carrier; such a port is shown as `UP`. `not managed` marks a port without traffic-masq settings.
 `config ready` means the configured dependencies are available, not that a Wi-Fi
 association or Internet probe succeeded. Missing devices, unknown observations
 and stale cached observations have distinct labels. A failed inventory refresh
@@ -105,12 +110,13 @@ connection; list hit testing and scrolling use the same row height.
 
 Because misconfiguring an IP address or firewall rule can sever SSH access, interface and router changes use a strict rollback pattern:
 1. **Dry-Run Preview:** Before modifying transactional interface/router state, the daemon calculates a diff (`InterfaceChangePlan`, `RouterPlan`). The TUI presents this plan on a dedicated preview screen (`Screen::Preview`, `Screen::RouterPlan`).
-   - Both previews use the same controls: scroll through the complete plan, press **Enter** on `[Apply temporarily]` only after reaching the end, or press **Esc** / `[Cancel]` to return without applying.
+   - Both previews use the same controls: scroll through the complete plan, press **Enter** on `[Apply temporarily]` only after reaching the end, or press **Esc** / `[Back to editing]` to return without applying.
 2. **Pending State (`Screen::PendingChange`, `Screen::RouterPending`):**
    - When the user confirms the plan, the change is applied with a daemon-managed rollback timer (e.g. 60 seconds).
    - The TUI transitions to a Pending screen displaying a live countdown timer:
      $$\text{Remaining} = \text{expires\_at\_unix} - \text{current\_unix\_time}()$$
-   - Pressing **Enter** sends a commit request, making the change permanent.
+   - Pressing **Enter** sends a commit request, making the change permanent. Apply and Confirm share this key, so `confirmation::premature` ignores Enter and clicks for 700 ms after the screen opens, and each ignored press restarts the wait. This covers double presses, a held key and input buffered during Apply. Rollback and Esc are never delayed.
+   - While the last status read has failed, the countdown is replaced by a no-contact warning in the header and on both pending screens: the daemon that owns the timer may not be running.
    - Pressing **Esc** returns from Pending while the daemon confirmation timer continues. Select **Roll back now** and press Enter, or click the action, to request rollback. On the interface Pending screen, **r** requests rollback even below 80×24. Confirm the outcome before making another change.
    - If the connection drops or the operator does not respond, expiry schedules daemon rollback. Admitted operations, retry cycles and commit uncertainty can delay or fence recovery; inspect pending state. See the [timing contract](../../../../docs/architecture.md#commit-uncertainty-and-confirmation-timing).
    - Interface recovery keeps visible **Retry rollback** and **Back (transaction stays pending)** buttons. Retry is selected initially; Tab/arrows move between available actions and Enter activates the selection. r retries rollback; Esc/b returns without clearing recovery. Commit-indeterminate state offers only Back. Failed requests retain the token and show the returned error.
@@ -369,13 +375,33 @@ async fn resize_clears_hit_regions() {
   or continuing editing. Interface and AP drafts retain their original revision
   and stay memory-only. AP draft credentials still zeroize on drop.
 - Load profile opens a selectable list. Save edited settings before loading another profile or applying a loaded profile.
-- DHCP's Apply DHCP temporarily action opens the shared network confirmation timer.
+- DHCP's Apply temporarily action opens the shared network confirmation timer.
 
 ### Dashboard data and layout
 
 Independent status reads preserve partial results and label unavailable data explicitly. Failed interface reads retain the previous interface list and traffic history, without recording artificial samples. Successful refreshes preserve selection by interface name; the initial selection favors a configured WAN or default-route interface. DHCP is refreshed only in its dedicated screens.
 
 The traffic view uses the original per-interface headers and independently scaled RX/TX graphs. Areas shorter than 14 rows use compact one-line rows. Lists scroll with selection in both layouts. Statistics wrap by grapheme width and use PgUp/PgDn to expose all rows. Aggregate counters are explicitly identified as sums, not Internet usage. VPN interface/policy status does not imply a successful handshake or connectivity probe.
+
+### Visual language
+
+Every screen uses the same few elements. Reuse the helper instead of styling a widget locally.
+
+| Element | Look | Helper |
+| --- | --- | --- |
+| Focused row in a list, menu or form | `▶` and a dark blue bar across the panel | `layout::highlight_focus`, `focus_rows`, `selected_row` |
+| Button | `[Label]`; cyan bar when focused; yellow if destructive | `layout::ActionBar` |
+| Dialog, plan review, confirmation of an applied change | Text above, one row of buttons pinned below | `confirmation::Dialog`, `layout::render_review`, `render_confirmation_actions` |
+| Hidden rows | `↓ more below` / `↑ more above` | `layout::scroll_hint` |
+| Interface | `lan0 · up · traffic-masq:on · config ready` | `interface_status::described_line` |
+
+- Cyan marks titles, keys, buttons and the active tab. Do not use it for ordinary fields.
+- Yellow means a risk or something that needs action. Hints and help are `MUTED`.
+- Green is a good state, red an error. Never rely on colour alone: the text says it too.
+- Titles read `Section · Screen` and contain no key hints. Keys belong in the footer,
+  through `layout::help_pairs`; Ctrl+K lists the ones that do not fit.
+- Separate facts with ` · `. Write states as `on`/`off` or `yes`/`no`, not `true`/`false`
+  or `enabled` in one place and `On` in another. A missing value is `—`.
 
 ### Form navigation and router draft feedback
 
@@ -393,6 +419,10 @@ with equal-height mouse rows. Port forwarding and sharing validation associates
 local errors with fields, moves focus to them, and renders the error next to the
 input. Conflicts between rules remain form errors. Editable wrapped rows preserve
 cursor and error styling with `layout::wrap_styled_lines`.
+
+Report a rejected form value with `push_input_error`: it stays in the log but leaves
+the footer on the next key. Never print `Debug` output of a daemon reply; use
+`api::describe` / `api::describe_result` and the `Display` text in `protocol/src/describe.rs`.
 
 ### VPN profile and Route boundary
 
