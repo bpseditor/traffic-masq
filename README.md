@@ -8,7 +8,7 @@ configure a Wi-Fi hotspot with a compatible adapter, or route LAN traffic
 through WireGuard tunnels. Manage the daemon locally or connect a remote
 terminal client over HTTPS.
 
-![traffic-masq TUI](docs/media/tui.gif)
+![traffic-masq TUI](https://github.com/user-attachments/assets/d24f0fbb-f87d-4c65-8672-7f015a854817)
 
 ```text
 Internet ── WAN interface ── Linux machine ── LAN interface ── Local devices

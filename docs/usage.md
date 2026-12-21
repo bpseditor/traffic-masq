@@ -2,7 +2,7 @@
 
 ## Interface walkthrough
 
-![traffic-masq TUI](media/tui.gif)
+![traffic-masq TUI](https://github.com/user-attachments/assets/d24f0fbb-f87d-4c65-8672-7f015a854817)
 
 ## Requirements
 
