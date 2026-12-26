@@ -9,7 +9,7 @@ resolver = "2"
 name = "traffic-masq"
 version = "0.1.0"
 edition = "2021"
-license-file = "LICENSE"
+license = "MIT"
 rust-version = "1.95"
 description = "Linux router, Wi-Fi and VPN management with confirmed network changes"
 # The TUI binary belongs to crates/tui; never auto-discover stale src/bin copies.

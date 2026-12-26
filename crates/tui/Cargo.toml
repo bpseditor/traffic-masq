@@ -2,7 +2,7 @@
 name = "traffic-masq-tui"
 version = "0.1.0"
 edition = "2021"
-license-file = "../../LICENSE"
+license = "MIT"
 rust-version = "1.95"
 description = "Terminal client for traffic-masq"
 autobins = false

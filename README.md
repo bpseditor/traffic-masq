@@ -594,8 +594,8 @@ for dependencies and isolation details.
 
 ## License
 
-Personal noncommercial use is covered by the
-[Traffic Masq Community License 1.0](LICENSE). For organizational or commercial
-use, contact `ai_norisu@proton.me` for a separate license.
+traffic-masq is available under the [MIT License](LICENSE). The bundled test
+reference in `vendor/rs-wgobfs` is a separate project under MIT OR Apache-2.0;
+see its [provenance](vendor/rs-wgobfs/PROVENANCE.md).
 
 ![I can't stop winning — let's go gambling](docs/media/i-can't-stop-winning-lets-go-gambling.gif)
